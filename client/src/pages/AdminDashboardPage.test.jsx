@@ -71,6 +71,9 @@ beforeEach(() => {
     const user = bearer === `Bearer ${token}` ? admin : replacement;
     if (url === `${api}/auth/profile`) return json({ success: true, user });
     if (url === `${api}/admin/me`) return json({ success: true, data: { userId: user.id, role: "admin" } });
+    if (url === `${api}/admin/users?page=1&limit=25&sortBy=createdAt&sortOrder=desc`) {
+      return json({ success: true, data: { users: [], pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 } } });
+    }
     if (url === `${api}/admin/dashboard/stats`) {
       requests.push({ bearer, options });
       return respondToStats(requests.length, options);

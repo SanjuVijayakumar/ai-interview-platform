@@ -606,8 +606,47 @@ describe("administrator workspace", () => {
     const account = request.bearer === nextToken ? nextAdmin : admin;
     if (request.path === "/auth/profile") return identity(account);
     if (request.path === "/admin/me") return administratorIdentity(account);
+    if (request.path === "/admin/users?page=1&limit=25&sortBy=createdAt&sortOrder=desc" && request.method === "GET") {
+      return json({ success: true, data: { users: [], pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 } } });
+    }
     return defaultResponse(request);
   }
+
+  it("opens a direct administrator user-details URL and keeps Users selected", async () => {
+    const path = `/admin/users/${profile.id}`;
+    respond = (request) => request.path === path || request.path.startsWith(`${path}/interviews?`)
+      ? json({ success: false, message: "User not found." }, 404) : allowAdmin(request);
+    mount(path);
+    expect(await screen.findByRole("heading", { name: "User Details", level: 1 })).toBeVisible();
+    const users = within(adminNavigation()).getByRole("link", { name: "Users" });
+    expect(users).toHaveClass("theme-sidebar-active");
+    expect(users).toHaveAttribute("aria-current", "page");
+    expect(await screen.findByRole("heading", { name: "User Not Found" })).toBeVisible();
+    expect(protectedReads()).toEqual([
+      expect.objectContaining({ path, method: "GET", bearer: token }),
+      expect.objectContaining({ path: `${path}/interviews?page=1&limit=25`, method: "GET", bearer: token }),
+    ]);
+    fireEvent.click(screen.getByRole("link", { name: "Back to Users" }));
+    expect(await screen.findByText("No user accounts have been registered.")).toBeVisible();
+    expect(location.pathname).toBe("/admin/users");
+    expect(screen.getByRole("searchbox")).toHaveValue("");
+  });
+
+  it("handles a malformed administrator user ID without dispatching either read", async () => {
+    respond = allowAdmin;
+    mount("/admin/users/not-an-object-id");
+    expect(await screen.findByRole("heading", { name: "Invalid User ID" })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Back to Users" })).toHaveAttribute("href", "/admin/users");
+    expect(protectedReads()).toEqual([]);
+  });
+
+  it("blocks a regular user from opening the direct user-details route", async () => {
+    respond = (request) => request.path === "/admin/me" ? json({}, 403) : defaultResponse(request);
+    mount(`/admin/users/${replacement.id}`);
+    expect(await screen.findByRole("heading", { name: "Access Denied" })).toBeVisible();
+    expect(protectedReads()).toEqual([]);
+    expect(screen.queryByRole("heading", { name: "User Details" })).toBeNull();
+  });
 
   it.each(pages)("opens /admin/%s directly", async (path, title) => {
     respond = allowAdmin;
@@ -616,9 +655,10 @@ describe("administrator workspace", () => {
     expect(within(adminNavigation()).getByRole("link", { name: title })).toHaveAttribute("aria-current", "page");
     const main = within(screen.getByRole("main"));
     if (path === "dashboard") expect(main.getByRole("heading", { name: "Admin Dashboard" })).toBeVisible();
+    else if (path === "users") expect(await main.findByText("No user accounts have been registered.")).toBeVisible();
     else expect(main.getByText(/pending\.$/)).toBeVisible();
     expect(administratorRequests()).toHaveLength(1);
-    expect(protectedReads()).toEqual([]);
+    expect(protectedReads()).toHaveLength(path === "users" ? 1 : 0);
   });
 
   it.each([...pages.map(([path]) => `/admin/${path}`), "/admin", "/admin/missing/deep"])(

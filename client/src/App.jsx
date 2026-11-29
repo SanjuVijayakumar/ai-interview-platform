@@ -6,6 +6,8 @@ import { AuthProvider, useAuth } from "./contexts/AuthContext.jsx";
 import AdminLayout from "./layouts/AdminLayout.jsx";
 import { AuthenticatedDashboardLayout } from "./layouts/DashboardLayout.jsx";
 import AdminDashboardPage from "./pages/AdminDashboardPage.jsx";
+import AdminUsersPage from "./pages/AdminUsersPage.jsx";
+import AdminUserDetailsPage from "./pages/AdminUserDetailsPage.jsx";
 import AdminPlaceholder from "./pages/AdminPlaceholder.jsx";
 import { CapabilityBoundDashboardPage } from "./pages/DashboardPage.jsx";
 import { CapabilityBoundInterviewsPage } from "./pages/InterviewsPage.jsx";
@@ -161,12 +163,14 @@ function AppRoutes({ healthMessage }) {
         </ProtectedAdminBoundary>
       }>
         <Route index element={<Navigate to="dashboard" replace />} />
-        {adminNavigation.flatMap(({ pages }) => pages).map(({ path, title }) => (
-          <Route key={path} path={path} element={path === "dashboard"
-            ? <AdminDashboardPage />
-            : <AdminPlaceholder>{title} functionality is pending.</AdminPlaceholder>}
-          />
-        ))}
+        <Route path="dashboard" element={<AdminDashboardPage />} />
+        <Route path="users" element={<AdminUsersPage />} />
+        <Route path="users/:userId" element={<AdminUserDetailsPage />} />
+        {adminNavigation.flatMap(({ pages }) => pages)
+          .filter(({ path }) => path !== "dashboard" && path !== "users")
+          .map(({ path, title }) => (
+            <Route key={path} path={path} element={<AdminPlaceholder>{title} functionality is pending.</AdminPlaceholder>} />
+          ))}
         <Route path="*" element={<AdminPlaceholder title="Administrator page unavailable">
           Choose a page from the administrator navigation.
         </AdminPlaceholder>} />

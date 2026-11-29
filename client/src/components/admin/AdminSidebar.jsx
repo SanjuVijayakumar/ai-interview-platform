@@ -12,9 +12,9 @@ function NavigationIcon({ path }) {
   );
 }
 
-function SidebarLink({ to, title, icon }) {
+function SidebarLink({ to, title, icon, end = true }) {
   return (
-    <NavLink end to={to} className={({ isActive }) =>
+    <NavLink end={end} to={to} className={({ isActive }) =>
       `${itemClass} ${isActive ? "theme-sidebar-active" : "theme-sidebar-link"}`
     }>
       <NavigationIcon path={icon} />
@@ -23,7 +23,7 @@ function SidebarLink({ to, title, icon }) {
   );
 }
 
-export default function AdminSidebar({ groups }) {
+export default function AdminSidebar({ groups, viewingUserDetails }) {
   const { logout } = useAuth();
 
   return (
@@ -43,7 +43,7 @@ export default function AdminSidebar({ groups }) {
           <div key={label} role="group" aria-label={label} className="min-w-0">
             <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-wide theme-text-secondary">{label}</p>
             {pages.map(({ path, title, icon }) => (
-              <SidebarLink key={path} to={`/admin/${path}`} title={title} icon={icon} />
+              <SidebarLink key={path} to={`/admin/${path}`} title={title} icon={icon} end={path !== "users" || !viewingUserDetails} />
             ))}
             {label === "Account" && (
               <>

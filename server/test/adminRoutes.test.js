@@ -22,7 +22,7 @@ function createToken(userId, role, options) {
   return jwt.sign({ userId, role }, TEST_SECRET, options);
 }
 
-async function createAdminApi(t, lookupUser = () => null) {
+async function createAdminApi(t, lookupUser = () => null, queryParser) {
   const previousSecret = process.env.JWT_SECRET;
   const originalFindById = User.findById;
   const originalConsoleError = console.error;
@@ -37,12 +37,14 @@ async function createAdminApi(t, lookupUser = () => null) {
         return this;
       },
       lean() {
-        return Promise.resolve().then(() => lookupUser(String(userId)));
+        const result = Promise.resolve().then(() => lookupUser(String(userId)));
+        return Object.assign(result, { exec: () => result });
       },
     };
   };
 
   const app = express();
+  if (queryParser) app.set("query parser", queryParser);
   app.use(express.json());
   app.use("/api/admin", adminRoutes);
   app.use("/api/admin", (req, res) => {
@@ -107,6 +109,112 @@ test("admin router requires a missing authentication token", async (t) => {
   assert.equal(response.status, 401);
   assert.equal(response.body.success, false);
   assert.deepEqual(api.lookups, []);
+});
+
+const USERS_PATH = "/api/admin/users";
+
+function stubUserListing(t, { countError, pageError, rows = [] } = {}) {
+  return [
+    t.mock.method(User, "countDocuments", () => ({
+      async exec() {
+        if (countError) throw countError;
+        return rows.length;
+      },
+    })),
+    t.mock.method(User, "find", () => ({
+      sort() { return this; },
+      skip() { return this; },
+      limit() { return this; },
+      lean() { return this; },
+      async exec() {
+        if (pageError) throw pageError;
+        return rows;
+      },
+    })),
+  ];
+}
+
+test("user listing uses the current database role and is never cached", async (t) => {
+  const userId = validUserId();
+  let currentRole = "user";
+  const api = await createAdminApi(t, (id) => id === userId ? databaseUser(id, currentRole) : null);
+  const queries = stubUserListing(t, {
+    rows: [{ ...databaseUser(userId, "admin"), createdAt: new Date("2026-01-02T03:04:05Z"), token: "private" }],
+  });
+
+  for (const [token, status] of [
+    [undefined, 401],
+    ["invalid", 401],
+    [createToken(userId, "admin", { expiresIn: -1 }), 401],
+    [createToken(validUserId(), "admin"), 401],
+    [createToken(userId, "user"), 403],
+    [createToken(userId, "admin"), 403],
+  ]) {
+    const response = await api.request({ path: USERS_PATH, token });
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.body.success, false);
+    assert.equal(Object.hasOwn(response.body, "data"), false);
+  }
+  assert.ok(queries.every(({ mock }) => mock.callCount() === 0));
+
+  currentRole = "admin";
+  const response = await api.request({ path: USERS_PATH, token: createToken(userId, "user") });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(response.body, {
+    success: true,
+    data: {
+      users: [{
+        id: userId, name: "Private Name", email: "private@example.test",
+        role: "admin", createdAt: "2026-01-02T03:04:05.000Z",
+      }],
+      pagination: { page: 1, limit: 25, totalRecords: 1, totalPages: 1 },
+    },
+  });
+  assert.ok(queries.every(({ mock }) => mock.callCount() === 1));
+});
+
+test("user listing rejects invalid wire parameters even with a normalizing query parser", async (t) => {
+  const userId = validUserId();
+  const api = await createAdminApi(t, (id) => databaseUser(id, "admin"), () => ({ page: "1" }));
+  const token = createToken(userId, "admin");
+  const queries = stubUserListing(t);
+
+  for (const query of [
+    "page=1&page=2", "page=1&%70age=1", "page%5B%5D=1", "role%5B%24ne%5D=admin",
+    "%24where=x", "unknown=1", "sortBy=__proto__", "sortOrder=DESC", "role=",
+    "page=1e2", "page=1.0", "page=0", "page=9007199254740992", "limit=101",
+    "page=102&limit=100", "search=" + "%20".repeat(101), "search=%00",
+  ]) {
+    const response = await api.request({ path: `${USERS_PATH}?${query}`, token });
+    assert.equal(response.status, 400, query);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(response.body, {
+      success: false, message: "Invalid administrator user listing query parameters.",
+    });
+  }
+  assert.ok(queries.every(({ mock }) => mock.callCount() === 0));
+});
+
+test("user listing returns generic errors when either query fails", async (t) => {
+  for (const [query, error, status] of [
+    ["countError", new Error("private database detail"), 500],
+    ["pageError", Object.assign(new Error("private database detail"), { code: 50 }), 503],
+  ]) {
+    await t.test(query, async (subtest) => {
+      const userId = validUserId();
+      const api = await createAdminApi(subtest, (id) => databaseUser(id, "admin"));
+      const queries = stubUserListing(subtest, { [query]: error, rows: [databaseUser(userId, "admin")] });
+      const response = await api.request({ path: USERS_PATH, token: createToken(userId, "admin") });
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.deepEqual(response.body, {
+        success: false, message: "Failed to retrieve administrator users.",
+      });
+      assert.ok(queries.every(({ mock }) => mock.callCount() === 1));
+    });
+  }
 });
 
 test("invalid and expired authentication tokens return 401", async (t) => {
@@ -327,5 +435,88 @@ test("admin stats fail safely on database and unexpected errors", async (t) => {
         message: "Failed to retrieve administrator dashboard statistics.",
       });
     });
+  }
+});
+
+test("both user details routes authorize before target lookup and validate raw inputs", async (t) => {
+  const actor = validUserId();
+  const target = validUserId();
+  const deleted = validUserId();
+  let role = "user";
+  const api = await createAdminApi(t, (id) => id === actor ? databaseUser(id, role) : null, () => ({}));
+  for (const suffix of ["", "/interviews"]) {
+    role = "user";
+    const path = `${USERS_PATH}/${target}${suffix}`;
+    for (const [token, status] of [
+      [undefined, 401], ["invalid", 401], [createToken(deleted, "admin"), 401],
+      [createToken(actor, "admin"), 403],
+    ]) {
+      const response = await api.request({ path, token });
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+    }
+    role = "admin";
+    const token = createToken(actor, "user");
+    const invalid = suffix ? ["page=1&page=2", "limit%5B%24gt%5D=1", "page=102&limit=100", "limit=101", "page=1.2", "role=admin"] : ["page=1", "%24where=private"];
+    for (const badPath of [`${USERS_PATH}/bad${suffix}`, `${USERS_PATH}/%ZZ${suffix}`,
+      ...invalid.map((query) => `${path}?${query}`)]) {
+      const response = await api.request({ path: badPath, token });
+      assert.equal(response.status, 400);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.deepEqual(response.body, { success: false, message: "Invalid administrator user request." });
+    }
+    assert.ok(!api.lookups.includes(target));
+    const response = await api.request({ path, token });
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(response.body, { success: false, message: "User not found." });
+    assert.equal(api.lookups.at(-1), target);
+    api.lookups.length = 0;
+  }
+});
+
+test("both user details routes return exact successful envelopes and generic database failures", async (t) => {
+  const actor = validUserId();
+  const target = validUserId();
+  let fail;
+  const api = await createAdminApi(t, (id) => databaseUser(id, id === actor ? "admin" : "user"));
+  const query = (value) => ({
+    sort() { return this; },
+    skip() { return this; },
+    limit() { return this; },
+    lean() { return this; },
+    option() { return this; },
+    async exec() { if (fail) throw fail; return value; },
+  });
+  t.mock.method(Interview, "find", () => query([]));
+  t.mock.method(Interview, "countDocuments", () => query(0));
+  t.mock.method(InterviewResult, "aggregate", () => query([]));
+  const token = createToken(actor, "admin");
+  for (const [suffix, data, message] of [
+    ["", {
+      user: { id: target, name: "Private Name", email: "private@example.test", role: "user", createdAt: null,
+        skills: ["private skill"], experience: null, targetRole: null },
+      interviews: { total: 0, completed: 0, pending: 0 },
+      attempts: { total: 0, completed: 0, inProgress: 0, unknownStatus: 0 },
+      evaluations: { status: { "not-requested": 0, pending: 0, completed: 0, failed: 0, unknown: 0 },
+        averageScore: null, scoredAttempts: 0 },
+    }, "Failed to retrieve administrator user details."],
+    ["/interviews?page=101&limit=100", {
+      interviews: [], pagination: { page: 101, limit: 100, totalRecords: 0, totalPages: 0 },
+    }, "Failed to retrieve administrator user interview history."],
+  ]) {
+    fail = null;
+    const path = `${USERS_PATH}/${target}${suffix}`;
+    const success = await api.request({ path, token });
+    assert.equal(success.status, 200);
+    assert.equal(success.headers.get("cache-control"), "no-store");
+    assert.deepEqual(success.body, { success: true, data });
+    for (const [status, error] of [[500, new Error("private driver message")], [503, { code: 50 }]]) {
+      fail = error;
+      const response = await api.request({ path, token });
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.deepEqual(response.body, { success: false, message });
+    }
   }
 });

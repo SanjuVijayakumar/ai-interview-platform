@@ -1,3 +1,10 @@
+import mongoose from "mongoose";
+import { getAdminDashboardStats } from "../services/adminDashboardStatsService.js";
+import { getAdminUsers, parseAdminUsersQuery } from "../services/adminUsersService.js";
+import {
+  getAdminUserDetails, getAdminUserInterviews, parseAdminUserHistoryQuery,
+} from "../services/adminUserDetailsService.js";
+
 export const getCurrentAdmin = (req, res) => {
   return res.status(200).json({
     success: true,
@@ -7,7 +14,6 @@ export const getCurrentAdmin = (req, res) => {
     },
   });
 };
-import { getAdminDashboardStats } from "../services/adminDashboardStatsService.js";
 
 const TEMPORARY_DATABASE_ERRORS = new Set([
   "MongooseServerSelectionError",
@@ -55,3 +61,65 @@ export const getDashboardStats = async (_req, res) => {
     });
   }
 };
+
+export const listUsers = async (req, res) => {
+  const queryStart = req.originalUrl.indexOf("?");
+  const rawQuery = queryStart === -1 ? "" : req.originalUrl.slice(queryStart + 1);
+  const options = parseAdminUsersQuery(rawQuery);
+  if (!options) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid administrator user listing query parameters.",
+    });
+  }
+
+  try {
+    const data = await getAdminUsers(options);
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    const unavailable = isTemporaryDatabaseFailure(error);
+    console.error("Administrator user listing failed.", {
+      category: unavailable ? "database_unavailable" : "query_error",
+    });
+    return res.status(unavailable ? 503 : 500).json({
+      success: false,
+      message: "Failed to retrieve administrator users.",
+    });
+  }
+};
+
+function userDetailsEndpoint(read, parseQuery, failureMessage) {
+  return async (req, res) => {
+    const { userId } = req.params;
+    const queryStart = req.originalUrl.indexOf("?");
+    const rawQuery = queryStart === -1 ? "" : req.originalUrl.slice(queryStart + 1);
+    const options = parseQuery(rawQuery);
+    if (!/^[0-9a-f]{24}$/i.test(userId) || !options) {
+      return res.status(400).json({ success: false, message: "Invalid administrator user request." });
+    }
+
+    try {
+      const data = await read(new mongoose.Types.ObjectId(userId), options);
+      if (!data) return res.status(404).json({ success: false, message: "User not found." });
+      return res.status(200).json({ success: true, data });
+    } catch (error) {
+      const unavailable = isTemporaryDatabaseFailure(error);
+      console.error("Administrator user details read failed.", {
+        category: unavailable ? "database_unavailable" : "query_error",
+      });
+      return res.status(unavailable ? 503 : 500).json({ success: false, message: failureMessage });
+    }
+  };
+}
+
+export const getUserDetails = userDetailsEndpoint(
+  getAdminUserDetails,
+  (rawQuery) => rawQuery === "" ? {} : null,
+  "Failed to retrieve administrator user details.",
+);
+
+export const listUserInterviews = userDetailsEndpoint(
+  getAdminUserInterviews,
+  parseAdminUserHistoryQuery,
+  "Failed to retrieve administrator user interview history.",
+);
