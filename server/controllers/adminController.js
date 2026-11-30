@@ -1,6 +1,7 @@
 ﻿import mongoose from "mongoose";
 import { getAdminQuestions, getAdminQuestionDetails, parseAdminQuestionsQuery } from "../services/adminQuestionsService.js";
 import { getAdminDashboardStats } from "../services/adminDashboardStatsService.js";
+import { getAdminEvaluations, getAdminEvaluationDetails, parseAdminEvaluationsQuery } from "../services/adminEvaluationsService.js";
 import { getAdminUsers, parseAdminUsersQuery } from "../services/adminUsersService.js";
 import {
   getAdminUserDetails, getAdminUserInterviews, parseAdminUserHistoryQuery,
@@ -129,9 +130,9 @@ export const listUserInterviews = userDetailsEndpoint(
   "Failed to retrieve administrator user interview history.",
 );
 
-function adminReadEndpoint(read, parseQuery, { detail = true, resource = "interview" } = {}) {
+function adminReadEndpoint(read, parseQuery, { detail = true, resource = "interview", idParam = resource + "Id" } = {}) {
   return async (req, res) => {
-    const targetId = req.params[resource + "Id"];
+    const targetId = req.params[idParam];
     const queryStart = req.originalUrl.indexOf("?");
     const query = parseQuery(queryStart === -1 ? "" : req.originalUrl.slice(queryStart + 1));
     if (!query || (detail && !/^[0-9a-f]{24}$/i.test(targetId))) {
@@ -159,3 +160,6 @@ export const listAdminInterviewQuestions = adminReadEndpoint(getAdminInterviewQu
 export const listAdminInterviewAttempts = adminReadEndpoint(getAdminInterviewAttempts, parseAdminInterviewChildQuery);
 export const listAdminQuestions = adminReadEndpoint(getAdminQuestions, parseAdminQuestionsQuery, { detail: false, resource: "question" });
 export const getAdminQuestion = adminReadEndpoint(getAdminQuestionDetails, (query) => query === "" ? {} : null, { resource: "question" });
+export const listAdminEvaluations = adminReadEndpoint(getAdminEvaluations, parseAdminEvaluationsQuery, { detail: false, resource: "evaluation" });
+export const getAdminEvaluation = adminReadEndpoint(getAdminEvaluationDetails, (query) => query === "" ? {} : null,
+  { resource: "evaluation", idParam: "resultId" });

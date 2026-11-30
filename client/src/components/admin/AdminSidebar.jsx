@@ -23,7 +23,7 @@ function SidebarLink({ to, title, icon, end = true }) {
   );
 }
 
-export default function AdminSidebar({ groups, viewingUserDetails, viewingInterviewDetails, viewingQuestionDetails }) {
+export default function AdminSidebar({ groups, viewingUserDetails, viewingInterviewDetails, viewingQuestionDetails, viewingEvaluationDetails }) {
   const { logout } = useAuth();
 
   return (
@@ -45,7 +45,7 @@ export default function AdminSidebar({ groups, viewingUserDetails, viewingInterv
             {pages.map(({ path, title, icon }) => (
               <SidebarLink key={path} to={`/admin/${path}`} title={title} icon={icon}
                 end={!(path === "users" && viewingUserDetails) && !(path === "interviews" && viewingInterviewDetails) &&
-                  !(path === "questions" && viewingQuestionDetails)} />
+                  !(path === "questions" && viewingQuestionDetails) && !(path === "evaluations" && viewingEvaluationDetails)} />
             ))}
             {label === "Account" && (
               <>

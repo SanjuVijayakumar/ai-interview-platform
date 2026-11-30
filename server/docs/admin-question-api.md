@@ -41,6 +41,8 @@ Generated previews and manually entered questions use the same persistence field
 
 Listing and details each use one aggregation following authentication, with a 3-second MongoDB execution budget. The listing facets the matching count and page of IDs, then retrieves projected payloads and resolves associations for that page. Keeping full question text outside the facet prevents the page from collecting large question texts into a single BSON document. Indexed equality joins use the collections' existing `_id` indexes.
 
+Totals and page ID selection use the same candidate stream. An intervening delete before payload lookup can shorten the returned page. Separate page and detail requests can also see intervening writes.
+
 For workload review, evaluate `Question { createdAt: -1, _id: -1 }` for the default sort and `Question { interview: 1, createdAt: -1, _id: -1 }` for interview-scoped default listings. Frequently used category and difficulty filters may benefit from matching leading index fields paired with the date and ID sort. An unanchored case-insensitive substring can still require scanning candidates, and exact totals must account for every match.
 
 On a standalone synthetic collection with 1,210 rows, the default unfiltered plan examined 1,210 documents without a candidate sort index and 1,210 keys with the candidate selected. This verifies plan shape on synthetic data. No live indexes were modified.

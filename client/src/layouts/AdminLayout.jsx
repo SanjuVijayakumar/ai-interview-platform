@@ -9,23 +9,27 @@ export default function AdminLayout({ capability, groups }) {
   const [listingScope] = useState(() => Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"));
   const [interviewReturn, setInterviewReturn] = useState(null);
   const [questionReturn, setQuestionReturn] = useState(null);
+  const [evaluationReturn, setEvaluationReturn] = useState(null);
   const page = groups.flatMap(({ pages }) => pages).find(({ path }) => matchPath(`/admin/${path}`, pathname));
   const viewingUserDetails = Boolean(matchPath("/admin/users/:userId", pathname));
   const viewingInterviewDetails = Boolean(matchPath("/admin/interviews/:interviewId", pathname));
   const viewingQuestionDetails = Boolean(matchPath("/admin/questions/:questionId", pathname));
+  const viewingEvaluationDetails = Boolean(matchPath("/admin/evaluations/:resultId", pathname));
   const title = viewingUserDetails ? "User Details"
     : viewingInterviewDetails ? "Interview Details"
       : viewingQuestionDetails ? "Question Details"
-        : page?.title ?? (matchPath("/admin", pathname) ? "Dashboard" : "Page unavailable");
+        : viewingEvaluationDetails ? "Evaluation Details"
+          : page?.title ?? (matchPath("/admin", pathname) ? "Dashboard" : "Page unavailable");
 
   return (
     <div className="theme-app-shell min-h-screen font-sans lg:flex">
       <AdminSidebar groups={groups} viewingUserDetails={viewingUserDetails} viewingInterviewDetails={viewingInterviewDetails}
-        viewingQuestionDetails={viewingQuestionDetails} />
+        viewingQuestionDetails={viewingQuestionDetails} viewingEvaluationDetails={viewingEvaluationDetails} />
       <div className="min-w-0 flex-1">
         <AdminNavbar title={title} />
         <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 sm:py-8 lg:px-10">
-          <Outlet context={{ capability, listingScope, interviewReturn, setInterviewReturn, questionReturn, setQuestionReturn }} />
+          <Outlet context={{ capability, listingScope, interviewReturn, setInterviewReturn, questionReturn, setQuestionReturn,
+            evaluationReturn, setEvaluationReturn }} />
         </main>
       </div>
     </div>

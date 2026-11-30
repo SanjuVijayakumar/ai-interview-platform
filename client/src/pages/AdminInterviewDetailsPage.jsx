@@ -9,10 +9,11 @@ import {
 } from "../services/adminInterviewsService.js";
 import { ADMIN_INTERVIEWS_PATH, restoreInterviewQuery } from "./adminInterviewNavigation.js";
 import { ADMIN_USERS_PATH } from "./adminUserNavigation.js";
+import { ADMIN_EVALUATIONS_PATH } from "./adminEvaluationNavigation.js";
 
 const ratings = { excellent: "Excellent", strong: "Strong", developing: "Developing", "needs-practice": "Needs practice" };
 const questionColumns = ["Order", "Question", "Category", "Difficulty", "Creation date"];
-const attemptColumns = ["Status", "Started", "Completed", "Duration", "Total questions", "Evaluation status", "Overall score", "Performance rating"];
+const attemptColumns = ["Status", "Started", "Completed", "Duration", "Total questions", "Evaluation status", "Overall score", "Performance rating", "Actions"];
 
 function SectionHeading({ id, title, loading, load }) {
   return <header className="flex flex-wrap items-center justify-between gap-3">
@@ -95,6 +96,8 @@ function AttemptCells({ row }) {
     <td className="px-4 py-3"><InterviewStatusBadge status={row.evaluationStatus} /></td>
     <td className="px-4 py-3 tabular-nums">{row.overallScore === null ? "Unavailable" : `${formatAdminNumber(row.overallScore)} / 100`}</td>
     <td className="px-4 py-3">{ratings[row.performanceRating] ?? "Unavailable"}</td>
+    <td className="px-4 py-3">{row.status === "completed" && isAdminInterviewId(row.id) &&
+      <Link className={adminButton} to={ADMIN_EVALUATIONS_PATH + "/" + row.id}>View Evaluation Details</Link>}</td>
   </>;
 }
 

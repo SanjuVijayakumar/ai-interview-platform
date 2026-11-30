@@ -91,6 +91,11 @@ function defaultResponse(request) {
       questions: [], pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 },
     } });
   }
+  if (method === "GET" && path === "/admin/evaluations?page=1&limit=25&sortBy=completedAt&sortOrder=desc") {
+    return json({ success: true, data: {
+      evaluations: [], pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 },
+    } });
+  }
   unexpected.push(request);
   throw new Error("Unexpected request");
 }
@@ -668,9 +673,10 @@ describe("administrator workspace", () => {
     else if (path === "users") expect(await main.findByText("No user accounts have been registered.")).toBeVisible();
     else if (path === "interviews") expect(await main.findByText("No interviews are available.")).toBeVisible();
     else if (path === "questions") expect(await main.findByText("No questions are available.")).toBeVisible();
+    else if (path === "evaluations") expect(await main.findByText("No evaluations are available.")).toBeVisible();
     else expect(main.getByText(/pending\.$/)).toBeVisible();
     expect(administratorRequests()).toHaveLength(1);
-    expect(protectedReads()).toHaveLength(["users", "interviews", "questions"].includes(path) ? 1 : 0);
+    expect(protectedReads()).toHaveLength(["users", "interviews", "questions", "evaluations"].includes(path) ? 1 : 0);
   });
 
   it.each([...pages.map(([path]) => `/admin/${path}`), "/admin", "/admin/missing/deep"])(
@@ -777,6 +783,7 @@ describe("administrator workspace", () => {
       ? verification.promise : allowAdmin(request);
     mount("/admin/dashboard");
     const oldNav = await screen.findByRole("navigation", { name: "Administrator navigation" });
+    await waitFor(() => expect(observeAdminCapability).toHaveBeenCalled());
     const [[oldCapability]] = observeAdminCapability.mock.calls;
     expect(screen.getByText(admin.name)).toBeVisible();
 
@@ -790,6 +797,7 @@ describe("administrator workspace", () => {
     await act(async () => verification.resolve(administratorIdentity(nextAdmin)));
     expect(await screen.findByText(nextAdmin.name)).toBeVisible();
     expect(adminNavigation()).not.toBe(oldNav);
+    await waitFor(() => expect(observeAdminCapability).toHaveBeenCalledTimes(2));
     const [newCapability] = observeAdminCapability.mock.lastCall;
     expect(newCapability).not.toBe(oldCapability);
     expect(newCapability.isCurrent()).toBe(true);

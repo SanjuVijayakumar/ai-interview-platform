@@ -148,6 +148,8 @@ it("uses safe defaults for direct details, displays zero and null values, and na
   window.history.replaceState({}, "", detailPath());
   respond = (req) => req.section === "attempts" ? success(page("attempts", [
     attempt, { ...attempt, id: null, durationSeconds: 0, overallScore: null, performanceRating: null, completedAt: null },
+    { ...attempt, id: "3".repeat(24), status: "in-progress", durationSeconds: 10, evaluationStatus: "not-requested",
+      overallScore: null, performanceRating: null },
   ])) : defaults(req);
   render(<App />);
   expect(await screen.findByRole("heading", { name: interview.title })).toBeVisible();
@@ -156,6 +158,8 @@ it("uses safe defaults for direct details, displays zero and null values, and na
   expect(within(history).getByText("0s")).toBeVisible();
   expect(within(history).getByText("0 / 100")).toBeVisible();
   expect(within(history).getByText("Date unavailable")).toBeVisible();
+  expect(within(history).getByRole("link", { name: "View Evaluation Details" }))
+    .toHaveAttribute("href", "/admin/evaluations/" + attempt.id);
   expect(screen.getByRole("region", { name: "Evaluation Performance" })).toHaveTextContent("0 / 100");
   expect(screen.queryByRole("button", { name: /edit|delete|retry evaluation/i })).toBeNull();
   expect(requests.every(({ method }) => method === "GET")).toBe(true);

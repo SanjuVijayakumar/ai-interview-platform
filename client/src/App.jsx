@@ -11,6 +11,8 @@ import AdminUserDetailsPage from "./pages/AdminUserDetailsPage.jsx";
 import AdminInterviewsPage from "./pages/AdminInterviewsPage.jsx";
 import AdminQuestionsPage from "./pages/AdminQuestionsPage.jsx";
 import AdminQuestionDetailsPage from "./pages/AdminQuestionDetailsPage.jsx";
+import AdminEvaluationsPage from "./pages/AdminEvaluationsPage.jsx";
+import AdminEvaluationDetailsPage from "./pages/AdminEvaluationDetailsPage.jsx";
 import AdminInterviewDetailsPage from "./pages/AdminInterviewDetailsPage.jsx";
 import AdminPlaceholder from "./pages/AdminPlaceholder.jsx";
 import { CapabilityBoundDashboardPage } from "./pages/DashboardPage.jsx";
@@ -174,8 +176,10 @@ function AppRoutes({ healthMessage }) {
         <Route path="interviews/:interviewId" element={<AdminInterviewDetailsPage />} />
         <Route path="questions" element={<AdminQuestionsPage />} />
         <Route path="questions/:questionId" element={<AdminQuestionDetailsPage />} />
+        <Route path="evaluations" element={<AdminEvaluationsPage />} />
+        <Route path="evaluations/:resultId" element={<AdminEvaluationDetailsPage />} />
         {adminNavigation.flatMap(({ pages }) => pages)
-          .filter(({ path }) => !["dashboard", "users", "interviews", "questions"].includes(path))
+          .filter(({ path }) => !["dashboard", "users", "interviews", "questions", "evaluations"].includes(path))
           .map(({ path, title }) => (
             <Route key={path} path={path} element={<AdminPlaceholder>{title} functionality is pending.</AdminPlaceholder>} />
           ))}

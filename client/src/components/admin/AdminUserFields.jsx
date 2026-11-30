@@ -1,4 +1,7 @@
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium", timeStyle: "medium", timeZone: "UTC",
+});
 
 export function AdminUserRoleBadge({ role }) {
   const label = role === "admin" ? "Administrator" : role === "user" ? "Regular user" : "Unknown";
@@ -23,8 +26,10 @@ export function AdminUserAvatar({ name, large = false }) {
   </span>;
 }
 
-export function AdminDate({ value }) {
-  return value ? <time dateTime={value}>{dateFormat.format(new Date(value))}</time> : "Date unavailable";
+export function AdminDate({ value, includeTime = false }) {
+  if (!value) return "Date unavailable";
+  const formatted = (includeTime ? dateTimeFormat : dateFormat).format(new Date(value));
+  return <time dateTime={value}>{includeTime ? formatted + " UTC" : formatted}</time>;
 }
 
 export function AdminDetailField({ label, children, className = "" }) {
