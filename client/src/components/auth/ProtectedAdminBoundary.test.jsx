@@ -134,8 +134,8 @@ describe("ProtectedAdminBoundary with AuthProvider", () => {
     adminMe = () => pending.promise;
     mount({ strict: true });
     expect(await screen.findByText("Verifying administrator access…")).toHaveAttribute("role", "status");
+    await waitFor(() => expect(adminRequests).toHaveLength(1));
     expect(protectedMount).not.toHaveBeenCalled();
-    expect(adminRequests).toHaveLength(1);
     await act(async () => pending.resolve(adminIdentity()));
     expect(screen.getByRole("heading", { name: "Protected administrator content for Ada" })).toBeVisible();
     expect(adminRequests).toHaveLength(1);

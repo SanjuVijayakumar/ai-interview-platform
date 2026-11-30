@@ -1,9 +1,14 @@
-import mongoose from "mongoose";
+﻿import mongoose from "mongoose";
+import { getAdminQuestions, getAdminQuestionDetails, parseAdminQuestionsQuery } from "../services/adminQuestionsService.js";
 import { getAdminDashboardStats } from "../services/adminDashboardStatsService.js";
 import { getAdminUsers, parseAdminUsersQuery } from "../services/adminUsersService.js";
 import {
   getAdminUserDetails, getAdminUserInterviews, parseAdminUserHistoryQuery,
 } from "../services/adminUserDetailsService.js";
+import {
+  getAdminInterviewAttempts, getAdminInterviewDetails, getAdminInterviewQuestions, getAdminInterviews,
+  parseAdminInterviewChildQuery, parseAdminInterviewsQuery,
+} from "../services/adminInterviewsService.js";
 
 export const getCurrentAdmin = (req, res) => {
   return res.status(200).json({
@@ -123,3 +128,34 @@ export const listUserInterviews = userDetailsEndpoint(
   parseAdminUserHistoryQuery,
   "Failed to retrieve administrator user interview history.",
 );
+
+function adminReadEndpoint(read, parseQuery, { detail = true, resource = "interview" } = {}) {
+  return async (req, res) => {
+    const targetId = req.params[resource + "Id"];
+    const queryStart = req.originalUrl.indexOf("?");
+    const query = parseQuery(queryStart === -1 ? "" : req.originalUrl.slice(queryStart + 1));
+    if (!query || (detail && !/^[0-9a-f]{24}$/i.test(targetId))) {
+      return res.status(400).json({ success: false, message: "Invalid administrator " + resource + " request." });
+    }
+    try {
+      const data = detail ? await read(new mongoose.Types.ObjectId(targetId), query) : await read(query);
+      if (!data) return res.status(404).json({ success: false, message: resource[0].toUpperCase() + resource.slice(1) + " not found." });
+      return res.status(200).json({ success: true, data });
+    } catch (error) {
+      const unavailable = isTemporaryDatabaseFailure(error);
+      console.error("Administrator " + resource + " read failed.", {
+        category: unavailable ? "database_unavailable" : "query_error",
+      });
+      return res.status(unavailable ? 503 : 500).json({
+        success: false, message: "Failed to retrieve administrator " + resource + " data.",
+      });
+    }
+  };
+}
+
+export const listAdminInterviews = adminReadEndpoint(getAdminInterviews, parseAdminInterviewsQuery, { detail: false });
+export const getAdminInterview = adminReadEndpoint(getAdminInterviewDetails, (query) => query === "" ? {} : null);
+export const listAdminInterviewQuestions = adminReadEndpoint(getAdminInterviewQuestions, parseAdminInterviewChildQuery);
+export const listAdminInterviewAttempts = adminReadEndpoint(getAdminInterviewAttempts, parseAdminInterviewChildQuery);
+export const listAdminQuestions = adminReadEndpoint(getAdminQuestions, parseAdminQuestionsQuery, { detail: false, resource: "question" });
+export const getAdminQuestion = adminReadEndpoint(getAdminQuestionDetails, (query) => query === "" ? {} : null, { resource: "question" });

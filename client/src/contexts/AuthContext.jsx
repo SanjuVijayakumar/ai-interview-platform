@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { getAdminIdentity } from "../services/adminService.js";
+import { registerAdministratorCapability } from "../services/adminReadCapability.js";
 import { exchangeLoginCredentials, getAuthToken, getSessionIdentity, logoutUser } from "../services/authService.js";
 
 const AuthContext = createContext(null);
@@ -827,6 +828,7 @@ export function AuthProvider({ children }) {
       isCurrent,
       fetch: requestFetch,
     });
+    if (requiresAdministrator) registerAdministratorCapability(capability);
     return capability.isCurrent() ? capability : null;
   }, [
     captureAdminAuthorizationSnapshot,

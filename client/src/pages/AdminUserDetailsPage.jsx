@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useOutletContext, useParams } from "react-router-dom";
-import { AdminAccountStatusBadge, AdminDate, AdminUserAvatar, AdminUserRoleBadge } from "../components/admin/AdminUserFields.jsx";
+import { AdminAccountStatusBadge, AdminDate, AdminDetailField as Field, AdminStatsCard as StatsCard, AdminUserAvatar, AdminUserRoleBadge } from "../components/admin/AdminUserFields.jsx";
 import AdminAccountManagement from "../components/admin/AdminAccountManagement.jsx";
 import { useAuth } from "../contexts/AuthContext.jsx";
 import { getAdminUserDetails, getAdminUserInterviews } from "../services/adminUserDetailsService.js";
@@ -93,15 +93,6 @@ function RequestStatus({ label, loading, error, data, load }) {
   );
 }
 
-function Field({ label, children, className = "" }) {
-  return (
-    <div className={`min-w-0 ${className}`}>
-      <dt className="text-sm theme-text-secondary">{label}</dt>
-      <dd className="mt-1 wrap-anywhere font-medium">{children}</dd>
-    </div>
-  );
-}
-
 function AccountProfile({ user }) {
   return (
     <div className="grid min-w-0 gap-4 lg:grid-cols-2">
@@ -138,22 +129,6 @@ function AccountProfile({ user }) {
         </dl>
       </section>
     </div>
-  );
-}
-
-function StatsCard({ title, fields, wide = false }) {
-  return (
-    <section aria-label={title} className={`${card} p-5 ${wide ? "lg:col-span-2" : ""}`}>
-      <h3 className="text-lg font-semibold">{title}</h3>
-      <dl className={`mt-4 grid grid-cols-2 gap-4 ${wide ? "sm:grid-cols-3 xl:grid-cols-4" : "sm:grid-cols-3"}`}>
-        {fields.map(([label, value]) => (
-          <div key={label} className="theme-inset-surface min-w-0 rounded-xl p-3">
-            <dt className="text-sm theme-text-secondary">{label}</dt>
-            <dd className="mt-1 wrap-anywhere text-xl font-bold tabular-nums">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </section>
   );
 }
 

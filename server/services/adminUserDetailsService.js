@@ -5,12 +5,14 @@ import InterviewResult from "../models/InterviewResult.js";
 import { accountManagementEnabled } from "../config/accountStatusRelease.js";
 import { readBsonNumber } from "../utils/accountState.js";
 import { ACCOUNT_STATE_PROJECTION, serializeAccountState } from "../utils/adminAccountState.js";
+import {
+  EVALUATION_STATUSES, averageEvaluationScore, countIf, eligibleScoreExpression, evaluationCountFields,
+} from "../utils/adminEvaluationStats.js";
 
 const MODELS = { User, Interview, InterviewResult };
 const QUERY_OPTIONS = { maxTimeMS: 3_000, collation: { locale: "simple" } };
 const PROFILE_FIELDS = { _id: 1, name: 1, email: 1, role: 1, createdAt: 1, skills: 1, experience: 1, targetRole: 1, ...ACCOUNT_STATE_PROJECTION };
 const HISTORY_FIELDS = { _id: 1, title: 1, category: 1, difficulty: 1, createdAt: 1 };
-const EVALUATION_STATUSES = ["not-requested", "pending", "completed", "failed", "unknown"];
 const DIFFICULTIES = new Set(["Beginner", "Intermediate", "Advanced"]);
 
 export function parseAdminUserHistoryQuery(rawQuery) {
@@ -32,7 +34,6 @@ const textField = (value) => typeof value === "string" && value.trim() ? value :
 const timestamp = (value) => value instanceof Date && Number.isFinite(value.getTime()) ? value.toISOString() : null;
 const bsonType = (field, type) => ({ $eq: [{ $type: field }, type] });
 const statusIs = (status) => ({ $eq: ["$status", status] });
-const countIf = (condition) => ({ $sum: { $cond: [condition, 1, 0] } });
 
 function ownedBy(userId) {
   return { user: userId, $expr: bsonType("$user", "objectId") };
@@ -54,18 +55,8 @@ function serializeProfile(user) {
 }
 
 function overviewPipeline(userId, interviewsCollection) {
-  const evaluationStatus = { $ifNull: ["$evaluationStatus", "not-requested"] };
-  const scored = { $and: [
-    statusIs("completed"), { $eq: [evaluationStatus, "completed"] },
-    { $isNumber: "$overallScore" },
-    { $gte: ["$overallScore", 0] }, { $lte: ["$overallScore", 100] },
-  ] };
-  const evaluationCounts = Object.fromEntries(EVALUATION_STATUSES.map((key) => {
-    const matches = key === "unknown"
-      ? { $not: [{ $in: [evaluationStatus, EVALUATION_STATUSES.slice(0, -1)] }] }
-      : { $eq: [evaluationStatus, key] };
-    return [`evaluation_${key}`, countIf({ $and: [statusIs("completed"), matches] })];
-  }));
+  const scored = eligibleScoreExpression;
+  const evaluationCounts = evaluationCountFields();
   const totals = Object.fromEntries([
     "attemptTotal", "completed", "inProgress", "scoredAttempts", "scoreSum", ...Object.keys(evaluationCounts),
   ].map((key) => [key, { $sum: `$${key}` }]));
@@ -122,7 +113,7 @@ export async function getAdminUserDetails(userId, _options, models = MODELS) {
     attempts: { total: attemptTotal, completed, inProgress, unknownStatus: attemptTotal - completed - inProgress },
     evaluations: {
       status: Object.fromEntries(EVALUATION_STATUSES.map((key) => [key, summary[`evaluation_${key}`] ?? 0])),
-      averageScore: scoredAttempts ? Math.round((scoreSum / scoredAttempts) * 10) / 10 : null,
+      averageScore: averageEvaluationScore(scoreSum, scoredAttempts),
       scoredAttempts,
     },
   };

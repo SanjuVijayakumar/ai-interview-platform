@@ -81,6 +81,16 @@ function defaultResponse(request) {
     return identity(currentProfile);
   }
   if (method === "GET" && Object.hasOwn(routeResponses, path)) return routeResponses[path]();
+  if (method === "GET" && path === "/admin/interviews?page=1&limit=25&sortBy=createdAt&sortOrder=desc") {
+    return json({ success: true, data: {
+      interviews: [], pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 },
+    } });
+  }
+  if (method === "GET" && path === "/admin/questions?page=1&limit=25&sortBy=createdAt&sortOrder=desc") {
+    return json({ success: true, data: {
+      questions: [], pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 },
+    } });
+  }
   unexpected.push(request);
   throw new Error("Unexpected request");
 }
@@ -656,9 +666,11 @@ describe("administrator workspace", () => {
     const main = within(screen.getByRole("main"));
     if (path === "dashboard") expect(main.getByRole("heading", { name: "Admin Dashboard" })).toBeVisible();
     else if (path === "users") expect(await main.findByText("No user accounts have been registered.")).toBeVisible();
+    else if (path === "interviews") expect(await main.findByText("No interviews are available.")).toBeVisible();
+    else if (path === "questions") expect(await main.findByText("No questions are available.")).toBeVisible();
     else expect(main.getByText(/pending\.$/)).toBeVisible();
     expect(administratorRequests()).toHaveLength(1);
-    expect(protectedReads()).toHaveLength(path === "users" ? 1 : 0);
+    expect(protectedReads()).toHaveLength(["users", "interviews", "questions"].includes(path) ? 1 : 0);
   });
 
   it.each([...pages.map(([path]) => `/admin/${path}`), "/admin", "/admin/missing/deep"])(

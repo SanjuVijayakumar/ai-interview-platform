@@ -23,7 +23,7 @@ function SidebarLink({ to, title, icon, end = true }) {
   );
 }
 
-export default function AdminSidebar({ groups, viewingUserDetails }) {
+export default function AdminSidebar({ groups, viewingUserDetails, viewingInterviewDetails, viewingQuestionDetails }) {
   const { logout } = useAuth();
 
   return (
@@ -43,7 +43,9 @@ export default function AdminSidebar({ groups, viewingUserDetails }) {
           <div key={label} role="group" aria-label={label} className="min-w-0">
             <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-wide theme-text-secondary">{label}</p>
             {pages.map(({ path, title, icon }) => (
-              <SidebarLink key={path} to={`/admin/${path}`} title={title} icon={icon} end={path !== "users" || !viewingUserDetails} />
+              <SidebarLink key={path} to={`/admin/${path}`} title={title} icon={icon}
+                end={!(path === "users" && viewingUserDetails) && !(path === "interviews" && viewingInterviewDetails) &&
+                  !(path === "questions" && viewingQuestionDetails)} />
             ))}
             {label === "Account" && (
               <>

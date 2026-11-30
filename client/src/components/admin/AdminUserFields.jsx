@@ -26,3 +26,28 @@ export function AdminUserAvatar({ name, large = false }) {
 export function AdminDate({ value }) {
   return value ? <time dateTime={value}>{dateFormat.format(new Date(value))}</time> : "Date unavailable";
 }
+
+export function AdminDetailField({ label, children, className = "" }) {
+  return (
+    <div className={`min-w-0 ${className}`}>
+      <dt className="text-sm theme-text-secondary">{label}</dt>
+      <dd className="mt-1 wrap-anywhere font-medium">{children}</dd>
+    </div>
+  );
+}
+
+export function AdminStatsCard({ title, fields, wide = false }) {
+  return (
+    <section aria-label={title} className={`theme-card-surface min-w-0 rounded-2xl border p-5 ${wide ? "lg:col-span-2" : ""}`}>
+      <h3 className="text-lg font-semibold">{title}</h3>
+      <dl className={`mt-4 grid grid-cols-2 gap-4 ${wide ? "sm:grid-cols-3 xl:grid-cols-4" : "sm:grid-cols-3"}`}>
+        {fields.map(([label, value]) => (
+          <div key={label} className="theme-inset-surface min-w-0 rounded-xl p-3">
+            <dt className="text-sm theme-text-secondary">{label}</dt>
+            <dd className="mt-1 wrap-anywhere text-xl font-bold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
