@@ -20,6 +20,8 @@ const PORT = process.env.PORT || 5000;
 
 // Middleware
 app.use(cors({ origin: "http://localhost:5173", }));
+// Account-management requests use their own JSON parser after administrator authorization.
+app.use("/api/admin", adminRoutes);
 app.use(express.json());
 
 // Root route
@@ -40,7 +42,6 @@ app.get("/api/health", (req, res) => {
 // Register API routes
 app.use("/api/auth", authRoutes);
 
-app.use("/api/admin", adminRoutes);
 app.use("/api/admin", (req, res) => {
   res.status(404).json({
     success: false,

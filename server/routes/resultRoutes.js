@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import InterviewResult from "../models/InterviewResult.js";
 import Interview from "../models/Interview.js";
 import Question from "../models/Question.js";
-import authMiddleware from "../middleware/authMiddleware.js";
+import authMiddleware, { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -52,6 +52,7 @@ router.post("/", async (req, res) => {
       return res.status(400).json({ success: false, message: "Answers must reference questions in this interview" });
     }
 
+    await recheckAuthorization(req);
     const result = await InterviewResult.create({
       user: req.user.userId,
       interview,
@@ -69,7 +70,7 @@ router.post("/", async (req, res) => {
     });
     return res.status(201).json({ success: true, message: "Interview result created successfully", result });
   } catch (error) {
-    return sendValidationError(res, error);
+    return sendAuthorizationError(res, error) || sendValidationError(res, error);
   }
 });
 
@@ -131,11 +132,12 @@ router.patch("/:id", async (req, res) => {
     for (const answer of result.answers) {
       if (requested.has(String(answer.question))) answer.answerText = requested.get(String(answer.question));
     }
+    await recheckAuthorization(req);
     await result.save();
     await result.populate("interview", "title category difficulty");
     return res.status(200).json({ success: true, message: "Interview result updated successfully", result });
   } catch (error) {
-    return sendValidationError(res, error);
+    return sendAuthorizationError(res, error) || sendValidationError(res, error);
   }
 });
 
@@ -145,6 +147,7 @@ router.delete("/:id", async (req, res) => {
     if (!mongoose.isValidObjectId(id)) {
       return res.status(400).json({ success: false, message: "Invalid interview result ID" });
     }
+    await recheckAuthorization(req);
     const result = await InterviewResult.findOneAndDelete({
       _id: id,
       user: req.user.userId,
@@ -156,7 +159,8 @@ router.delete("/:id", async (req, res) => {
       return res.status(409).json({ success: false, message: "Completed interview results cannot be modified" });
     }
     return res.status(200).json({ success: true, message: "Interview result deleted successfully", resultId: result._id });
-  } catch {
+  } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     return res.status(500).json({ success: false, message: "Failed to delete interview result" });
   }
 });

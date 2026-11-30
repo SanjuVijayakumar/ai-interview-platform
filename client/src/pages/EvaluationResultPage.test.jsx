@@ -325,6 +325,17 @@ describe("capability-bound evaluation with real authentication and services", ()
     expect(screen.getByText("Attempt 2")).toBeInTheDocument();
   });
 
+  it("offers an explicit pending check and keeps an interrupted evaluation retry separate", async () => {
+    initial({ state: pendingStatus });
+    await mount();
+    plan(statusPath(), json({ success: false, status: "failed", errorCode: "evaluation_interrupted" }, 409), { retry: false });
+    plan(statusPath(), json({ ...failedStatus, errorCode: "evaluation_interrupted" }));
+    await click("Check pending evaluation");
+    expect(screen.getByText("The evaluation was interrupted. Your answers are still saved.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Retry evaluation" })).toBeEnabled();
+    expect(requests.filter(({ actual }) => actual.method === "POST")).toHaveLength(1);
+  });
+
   it.each([409, 502])("recovers HTTP %i with one guarded GET for persisted retry state", async (code) => {
     const retry = code === 409;
     initial({ state: retry ? failedStatus : notRequested });

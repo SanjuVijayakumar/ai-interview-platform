@@ -91,7 +91,7 @@ function BoundEvaluationLifecycle({ capability, resultId }) {
     queueMicrotask(load);
   }, [capability, isActive, resultId]);
 
-  const shouldPoll = evaluationState?.status === "pending" && !needsStatusCheck;
+  const shouldPoll = evaluationState?.status === "pending" && !needsStatusCheck && !submitting;
   useEffect(() => {
     if (!shouldPoll) return;
     const lifecycle = lifecycleRef.current;
@@ -150,9 +150,9 @@ function BoundEvaluationLifecycle({ capability, resultId }) {
     }
   }
 
-  async function handleEvaluationRequest(retry) {
+  async function handleEvaluationRequest(retry, checkPending = false) {
     const lifecycle = lifecycleRef.current;
-    const eligible = retry === true
+    const eligible = checkPending ? evaluationState?.status === "pending" : retry === true
       ? evaluationState?.status === "failed" && evaluationState.retryAvailable === true
       : retry === false && evaluationState?.status === "not-requested";
     if (!eligible || result?.status !== "completed" || needsStatusCheck || actionLock.current || !isActive(lifecycle)) return;
@@ -184,6 +184,7 @@ function BoundEvaluationLifecycle({ capability, resultId }) {
     resultId={resultId} result={result} evaluationState={evaluationState} error={error}
     loading={!result && !error} submitting={submitting} actionError={actionError}
     handleEvaluationRequest={handleEvaluationRequest}
+    checkPending={() => handleEvaluationRequest(false, true)}
     checkStatus={needsStatusCheck ? checkStatus : undefined} checkingStatus={checkingStatus}
   />;
 }
@@ -317,7 +318,7 @@ function EvaluationResultPage() {
 
 function EvaluationResultView({
   resultId, result, evaluationState, actionError, loading, error, submitting, handleEvaluationRequest,
-  checkStatus, checkingStatus,
+  checkStatus, checkingStatus, checkPending,
 }) {
   if (loading) {
     return (
@@ -367,7 +368,9 @@ function EvaluationResultView({
             <h2 id="evaluation-status-heading" className="mb-1 font-[Manrope,sans-serif] text-lg font-bold theme-text-primary">Evaluation status</h2>
             <p className="mb-0 text-sm leading-6 theme-text-secondary">{status === "pending" && checkStatus
               ? "The last saved status was in progress."
-              : STATUS_COPY[status] || "Evaluation status is unavailable."}</p>
+              : status === "failed" && evaluationState?.errorCode === "evaluation_interrupted"
+                ? "The evaluation was interrupted. Your answers are still saved."
+                : STATUS_COPY[status] || "Evaluation status is unavailable."}</p>
             {Number.isInteger(evaluationState?.attemptCount) && evaluationState.attemptCount > 0 && <p className="mb-0 mt-2 text-xs theme-text-muted">Attempt {evaluationState.attemptCount}</p>}
           </div>
           {canStart && !checkStatus && <button type="button" onClick={() => handleEvaluationRequest(false)} disabled={submitting} aria-busy={submitting} className="inline-flex min-h-11 w-full shrink-0 items-center justify-center gap-2 rounded-xl theme-primary-button px-5 py-3 text-sm font-bold theme-text-primary shadow-sm theme-shadow-green transition theme-hover-primary focus-visible:outline-none focus-visible:ring-2 theme-focus-ring disabled:cursor-wait disabled:opacity-60 sm:w-auto">
@@ -382,6 +385,10 @@ function EvaluationResultView({
           {status === "failed" && !canRetry && !checkStatus && <span className="text-sm theme-text-secondary">Retry limit reached for this result.</span>}
         </div>
         {actionError && <p className="mb-0 mt-4 rounded-xl border theme-border-error theme-error-surface px-4 py-3 text-sm theme-text-error" role="alert">{actionError}</p>}
+        {status === "pending" && !checkStatus && checkPending && <button type="button" onClick={checkPending}
+          disabled={submitting} className="theme-secondary-button theme-focus-ring mt-4 min-h-10 rounded-xl border px-4 py-2 text-sm font-semibold">
+          {submitting ? "Checking pending evaluation..." : "Check pending evaluation"}
+        </button>}
         {checkStatus && <button type="button" onClick={checkStatus} disabled={checkingStatus || submitting} aria-busy={checkingStatus} className="mt-4 min-h-10 rounded-xl border theme-border px-4 py-2.5 text-sm font-semibold theme-text-primary focus-visible:outline-none focus-visible:ring-2 theme-focus-ring disabled:opacity-60">
           {checkingStatus ? "Checking evaluation status..." : "Check evaluation status"}
         </button>}

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { INITIAL_ACCOUNT_STATE, isAccountVersion } from "../utils/accountState.js";
 
 const userSchema = new mongoose.Schema(
   {
@@ -28,6 +29,34 @@ const userSchema = new mongoose.Schema(
       enum: ["user", "admin"],
       default: "user",
     },
+    accountStatus: {
+      type: String,
+      enum: ["active", "suspended"],
+      required: true,
+      default: INITIAL_ACCOUNT_STATE.accountStatus,
+    },
+    authVersion: {
+      type: Number,
+      required: true,
+      validate: isAccountVersion,
+      default: INITIAL_ACCOUNT_STATE.authVersion,
+      select: false,
+    },
+    accountStatusVersion: {
+      type: Number,
+      required: true,
+      validate: isAccountVersion,
+      default: INITIAL_ACCOUNT_STATE.accountStatusVersion,
+      select: false,
+    },
+    accountStatusChangedAt: {
+      type: Date,
+      default: INITIAL_ACCOUNT_STATE.accountStatusChangedAt,
+    },
+    accountStatusOutbox: { type: [mongoose.Schema.Types.Mixed], default: undefined, select: false },
+    accountStatusReceipts: { type: [mongoose.Schema.Types.Mixed], default: undefined, select: false },
+    accountStatusReceiptFence: { type: String, select: false },
+    accountStatusOutboxFence: { type: String, select: false },
     skills: {
       type: [String],
       default: [],

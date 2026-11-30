@@ -106,7 +106,7 @@ function evaluationTimeoutError({ provider, model, timeoutMs, correlationId }) {
   return new EvaluationError("timeout", "The evaluation request timed out.", diagnostics);
 }
 
-async function evaluateChunk(provider, model, questions, { timeoutMs, deadline, correlationId }) {
+async function evaluateChunk(provider, model, questions, { timeoutMs, deadline, correlationId, signal }) {
   if (Date.now() >= deadline) {
     throw evaluationTimeoutError({ provider, model, timeoutMs, correlationId });
   }
@@ -136,6 +136,7 @@ async function evaluateChunk(provider, model, questions, { timeoutMs, deadline, 
       maxOutputTokens: Math.min(12000, 1500 + questions.length * 1000),
       timeoutMs,
       correlationId,
+      ...(signal ? { signal } : {}),
     });
   } catch (error) {
     if (Date.now() >= deadline) {
@@ -197,6 +198,7 @@ function summarize(evaluated, answers) {
 
 /** Evaluates a completed session in memory and returns a fully validated patch-ready result. */
 export async function evaluateInterviewSession(session, options = {}) {
+  options.signal?.throwIfAborted();
   const evaluationStartedAt = Date.now();
   const correlationId = randomUUID();
   const answersInput = session?.answers;
@@ -232,6 +234,9 @@ export async function evaluateInterviewSession(session, options = {}) {
   const deadline = evaluationStartedAt + overallTimeoutMs;
   const validated = [];
   for (let index = 0; index < answered.length; index += MAX_BATCH_QUESTIONS) {
+    options.signal?.throwIfAborted();
+    if (options.authorize) await options.authorize();
+    options.signal?.throwIfAborted();
     const remainingTimeoutMs = Math.max(0, deadline - Date.now());
     if (remainingTimeoutMs === 0) {
       throw evaluationTimeoutError({ provider, model, timeoutMs: overallTimeoutMs, correlationId });
@@ -240,10 +245,12 @@ export async function evaluateInterviewSession(session, options = {}) {
       timeoutMs: remainingTimeoutMs,
       deadline,
       correlationId,
+      signal: options.signal,
     });
     model = batch.model || model;
     validated.push(...batch.evaluations);
   }
+  options.signal?.throwIfAborted();
   if (validated.length !== answered.length || new Set(validated.map((item) => item.questionId)).size !== answers.length - answers.filter((item) => item.isBlank).length ||
       validated.some((item) => !answered.some(({ id }) => id === item.questionId))) fail();
   const byId = new Map(validated.map((item) => [item.questionId, item]));

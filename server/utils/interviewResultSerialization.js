@@ -2,6 +2,7 @@
 export function sanitizeInterviewResult(result, { omitRelations = false } = {}) {
   const plain = result?.toObject ? result.toObject() : { ...result };
   delete plain.evaluationModel;
+  delete plain.evaluationClaimExpiresAt;
   delete plain.evaluationPromptVersion;
   delete plain.rubricVersion;
   delete plain.rubricWeights;

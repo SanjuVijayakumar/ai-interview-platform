@@ -8,13 +8,15 @@ import { AuthenticatedRequestError } from "./authenticatedRequest.js";
 const id = "507f1f77bcf86cd799439011";
 const url = `http://localhost:5000/api/admin/users/${id}`;
 const date = "2026-01-02T03:04:05.000Z";
-const profile = { id, name: "Ada", email: "ada@example.test", role: "admin", createdAt: date };
+const profile = { id, name: "Ada", email: "ada@example.test", role: "admin", createdAt: date,
+  accountStatus: "active", accountStatusVersion: 0, accountStatusChangedAt: null };
 const row = { id, title: "Systems", category: "technical", difficulty: "Advanced",
   practiceStatus: "completed", createdAt: date, attemptCount: 2 };
 
 function details() {
   return {
     user: { ...profile, skills: [], experience: 0, targetRole: "" },
+    accountManagementAvailable: false,
     interviews: { total: 2, completed: 1, pending: 1 },
     attempts: { total: 4, completed: 2, inProgress: 1, unknownStatus: 1 },
     evaluations: { status: { "not-requested": 0, pending: 0, completed: 1, failed: 0, unknown: 1 },
@@ -116,6 +118,7 @@ describe("details validation", () => {
     for (const key of Object.keys(data.user)) {
       if (key !== "id") data.user[key] = null;
     }
+    data.user.accountStatus = "unknown";
     data.interviews = { total: 0, completed: 0, pending: 0 };
     data.attempts = { total: 0, completed: 0, inProgress: 0, unknownStatus: 0 };
     for (const key of Object.keys(data.evaluations.status)) data.evaluations.status[key] = 0;
@@ -141,6 +144,9 @@ describe("details validation", () => {
     ["invalid skills", (d) => { d.user.skills = [null]; }],
     ["invalid experience", (d) => { d.user.experience = -1; }],
     ["invalid timestamp", (d) => { d.user.createdAt = "2026-02-30T00:00:00.000Z"; }],
+    ["unknown with an eligible version", (d) => { d.user.accountStatus = "unknown"; }],
+    ["suspended without a transition", (d) => { d.user.accountStatus = "suspended"; }],
+    ["invalid availability", (d) => { d.accountManagementAvailable = "true"; }],
     ["inconsistent interview counts", (d) => { d.interviews.pending = 2; }],
     ["negative count", (d) => { d.interviews.completed = -1; }],
     ["unsafe count", (d) => { d.attempts.total = Number.MAX_SAFE_INTEGER + 1; }],

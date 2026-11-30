@@ -253,7 +253,7 @@ export async function authenticatedRequest(capability, url, options = {}) {
   if (conflictData) {
     throw new AuthenticatedRequestError("http-error", status, conflictData);
   }
-  throw new AuthenticatedRequestError("http-error", status);
+  throw new AuthenticatedRequestError("http-error", status, accountStatusError(url, forwardedOptions, status, data) || undefined);
 }
 
 function isCapabilityCurrent(capability) {
@@ -262,4 +262,22 @@ function isCapabilityCurrent(capability) {
   } catch {
     return false;
   }
+}
+
+const ACCOUNT_STATUS_ERRORS = {
+  INVALID_REQUEST: 400, USER_NOT_FOUND: 404, TARGET_INELIGIBLE: 409,
+  STATUS_CONFLICT: 409, IDEMPOTENCY_CONFLICT: 409, REAUTH_FAILED: 422,
+  REAUTH_REQUIRED: 428, RATE_LIMITED: 429, OUTCOME_UNKNOWN: 503,
+  TEMPORARILY_UNAVAILABLE: 503, INTERNAL_ERROR: 500,
+};
+
+function accountStatusError(url, options, status, data) {
+  if (options.method !== "POST" || data?.success !== false || typeof data.code !== "string" ||
+      !Object.hasOwn(ACCOUNT_STATUS_ERRORS, data.code) || ACCOUNT_STATUS_ERRORS[data.code] !== status) return null;
+  let endpoint;
+  try { endpoint = new URL(url, "http://localhost:5000/"); }
+  catch { return null; }
+  return endpoint.origin === "http://localhost:5000" && !endpoint.search && !endpoint.hash &&
+    /^\/api\/admin\/users\/[0-9a-f]{24}\/(account-status\/step-up|suspend|reactivate)$/.test(endpoint.pathname)
+    ? Object.freeze({ errorCode: data.code }) : null;
 }

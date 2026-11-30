@@ -2,7 +2,7 @@ import express from "express";
 import mongoose from "mongoose";
 import Question from "../models/Question.js";
 import Interview from "../models/Interview.js";
-import authMiddleware from "../middleware/authMiddleware.js";
+import authMiddleware, { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
@@ -53,6 +53,7 @@ router.post("/", async (req, res) => {
     }
 
     // create question
+    await recheckAuthorization(req);
     const question = await Question.create({
       interview,
       questionText,
@@ -69,6 +70,7 @@ router.post("/", async (req, res) => {
       question,
     });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     if (error.name === "ValidationError" || error.name === "CastError") {
       return res.status(400).json({
         success: false,
@@ -211,6 +213,7 @@ router.patch("/:id", async (req, res) => {
     }
 
     // Update the question after confirming ownership.
+    await recheckAuthorization(req);
     const question = await Question.findByIdAndUpdate(
       id,
       { $set: updates },
@@ -234,6 +237,7 @@ router.patch("/:id", async (req, res) => {
       question,
     });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     if (error.name === "ValidationError" || error.name === "CastError") {
       return res.status(400).json({
         success: false,
@@ -284,6 +288,7 @@ router.delete("/:id", async (req, res) => {
       });
     }
 
+    await recheckAuthorization(req);
     const question = await Question.findByIdAndDelete(id);
 
     res.status(200).json({
@@ -292,6 +297,7 @@ router.delete("/:id", async (req, res) => {
       questionId: question._id,
     });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     res.status(500).json({
       success: false,
       message: "Failed to delete question",

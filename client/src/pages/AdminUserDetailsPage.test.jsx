@@ -14,10 +14,12 @@ const path = (target = id) => `/admin/users/${target}`;
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 const success = (data) => json({ success: true, data });
 
-function account(target = id, userFields = {}, evaluationFields = {}) {
+function account(target = id, userFields = {}, evaluationFields = {}, accountManagementAvailable = false) {
   return success({
     user: { id: target, name: "Ada Lovelace", email: "ada@example.test", role: "user", createdAt: date,
-      skills: ["React", "Node.js"], experience: 0, targetRole: "", ...userFields },
+      skills: ["React", "Node.js"], experience: 0, targetRole: "",
+      accountStatus: "active", accountStatusVersion: 0, accountStatusChangedAt: null, ...userFields },
+    accountManagementAvailable,
     interviews: { total: 42, completed: 10, pending: 32 },
     attempts: { total: 16, completed: 11, inProgress: 2, unknownStatus: 3 },
     evaluations: { status: { "not-requested": 1, pending: 2, completed: 3, failed: 4, unknown: 1 },
@@ -42,11 +44,21 @@ function deferred() {
 let respond;
 let requests;
 let unexpected;
+let mutations;
+let mutate;
+let listUsers;
 beforeEach(() => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; };
+  }
   localStorage.setItem("token", token);
   window.history.replaceState({}, "", path());
   requests = [];
   unexpected = [];
+  mutations = [];
+  mutate = () => { throw new Error("Unexpected mutation"); };
+  listUsers = null;
   respond = (request) => request.history ? history(request) : account(request.target);
   vi.stubGlobal("fetch", vi.fn(async (url, options) => {
     const { pathname, searchParams } = new URL(url);
@@ -55,6 +67,15 @@ beforeEach(() => {
     if (url === `${api}/health`) return json({ message: "Backend is available" });
     if (url === `${api}/auth/profile`) return json({ success: true, user: identity });
     if (url === `${api}/admin/me`) return success({ userId: identity.id, role: "admin" });
+    const action = /^\/api\/admin\/users\/([^/]+)\/(account-status\/step-up|suspend|reactivate)$/.exec(pathname);
+    if (action && options?.method === "POST") {
+      const headers = new Headers(options.headers);
+      const request = { target: action[1], action: action[2], bearer, signal: options.signal,
+        key: headers.get("Idempotency-Key"), proof: headers.get("X-Admin-Reauth"), body: JSON.parse(options.body) };
+      mutations.push(request);
+      return mutate(request);
+    }
+    if (pathname === "/api/admin/users" && listUsers) return listUsers(searchParams);
     const match = /^\/api\/admin\/users\/([^/]+)(\/interviews)?$/.exec(pathname);
     if (match && options?.method === "GET") {
       const request = { target: match[1], history: Boolean(match[2]), bearer, signal: options.signal,
@@ -80,6 +101,21 @@ const overview = () => within(screen.getByRole("region", { name: "Account Overvi
 const historySection = () => within(screen.getByRole("region", { name: "Interview History", exact: true }));
 const detailCalls = () => requests.filter((request) => !request.history);
 const historyCalls = () => requests.filter((request) => request.history);
+
+const proof = "synthetic.stepup.proof";
+const stepUp = () => success({ proof, expiresAt: date });
+const failed = (status, code) => json({ success: false, code, message: "private backend message" }, status);
+const receipt = (request, replayed = false) => success({
+  userId: request.target,
+  previousStatus: request.action === "suspend" ? "active" : "suspended",
+  accountStatus: request.action === "suspend" ? "suspended" : "active",
+  accountStatusVersion: request.body.expectedVersion + 1, changedAt: date,
+  requestId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", auditEventId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", replayed,
+});
+const namePassword = "Administrator password (required)";
+const nameReason = "Reason (required)";
+const setInput = (name, value) => fireEvent.change(screen.getByLabelText(name), { target: { value } });
+const openSuspension = async () => fireEvent.click(await screen.findByRole("button", { name: "Suspend User" }));
 
 function visit(target) {
   window.history.pushState({}, "", path(target));
@@ -212,9 +248,12 @@ it("aborts stale history queries and ignores even a late 404 after a newer query
     : account();
   render(<App />);
   await screen.findByText("Loading interview history…");
+  await waitFor(() => expect(historyCalls()).toHaveLength(1));
+  const original = historyCalls()[0];
+  expect(original.limit).toBe(25);
   fireEvent.change(screen.getByLabelText("Interviews per page"), { target: { value: "10" } });
   await screen.findByText("Current interview");
-  expect(historyCalls()[0].signal.aborted).toBe(true);
+  expect(original.signal.aborted).toBe(true);
   await act(async () => stale.resolve(json({}, 404)));
   expect(screen.getByText("Current interview")).toBeVisible();
   expect(screen.queryByRole("heading", { name: "User Not Found" })).toBeNull();
@@ -314,4 +353,190 @@ it("aborts pending work and removes protected results when the session is replac
   expect(screen.queryByText(interview.title)).toBeNull();
   expect(screen.queryByText("Late private profile")).toBeNull();
   await waitFor(() => expect(requests.slice(-2).every(({ bearer }) => bearer === `Bearer ${replacement}`)).toBe(true));
+});
+
+it.each([
+  ["disabled release", {}, false, id],
+  ["administrator", { role: "admin" }, true, id],
+  ["unsupported role", { role: null }, true, id],
+  ["own profile", {}, true, admin.id],
+  ["malformed state", { accountStatus: "unknown", accountStatusVersion: null }, true, id],
+])("does not offer actions for %s", async (label, fields, enabled, target) => {
+  window.history.replaceState({}, "", path(target));
+  respond = (request) => request.history ? history(request) : account(target, fields, {}, enabled);
+  render(<App />);
+  await screen.findByText("Ada Lovelace");
+  expect(screen.queryByRole("button", { name: "Suspend User" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Reactivate User" })).toBeNull();
+  if (!enabled) expect(screen.getByText("Account management actions are unavailable in this release.")).toBeVisible();
+  if (label === "malformed state") expect(overview().getByText("Account status").nextElementSibling).toHaveTextContent("Unavailable");
+});
+
+it("validates an accessible confirmation, prevents duplicates, refreshes overview and preserves history", async () => {
+  let suspended = false;
+  respond = (request) => request.history ? history(request, [{ ...interview, title: `Interview page ${request.page}` }])
+    : account(id, suspended ? { accountStatus: "suspended", accountStatusVersion: 1, accountStatusChangedAt: date } : {}, {}, true);
+  listUsers = (params) => success({
+    users: [{ id, name: "Ada Lovelace", email: "ada@example.test", role: "user", createdAt: date,
+      accountStatus: suspended ? "suspended" : "active" }],
+    pagination: { page: Number(params.get("page")), limit: Number(params.get("limit")), totalRecords: 1, totalPages: 1 },
+  });
+  const verification = deferred();
+  mutate = (request) => {
+    if (request.action === "account-status/step-up") return verification.promise;
+    suspended = true;
+    return receipt(request);
+  };
+  render(<App />);
+  await screen.findByText("Interview page 1");
+  fireEvent.click(button("Next"));
+  await screen.findByText("Interview page 2");
+  await openSuspension();
+  const modal = screen.getByRole("dialog", { name: "Suspend User" });
+  expect(modal).toHaveAccessibleDescription(/revokes existing sessions/);
+  expect(within(modal).getByText(/ada@example.test/)).toBeVisible();
+  expect(screen.getByLabelText(nameReason)).toHaveFocus();
+  fireEvent.click(button("Confirm suspension"));
+  expect(within(modal).getByRole("alert")).toHaveTextContent("Enter a reason");
+  expect(mutations).toHaveLength(0);
+  setInput(nameReason, "  Reviewed account 🛡  ");
+  setInput(namePassword, "synthetic administrator password");
+  const confirm = button("Confirm suspension");
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  expect(mutations).toHaveLength(1);
+  expect(screen.getByLabelText(namePassword)).toHaveValue("");
+  expect(confirm).toBeDisabled();
+  expect(mutations[0]).toMatchObject({ bearer: `Bearer ${token}`, proof: null, body: {
+    password: "synthetic administrator password", action: "suspend", reason: "Reviewed account 🛡", expectedVersion: 0,
+  } });
+  await act(async () => verification.resolve(stepUp()));
+  expect(await screen.findByText("User suspension confirmed.")).toHaveFocus();
+  expect(await screen.findByRole("button", { name: "Reactivate User" })).toBeVisible();
+  expect(overview().getByText("Suspended")).toBeVisible();
+  expect(overview().getByText("Last account status change").nextElementSibling.firstChild).toHaveAttribute("datetime", date);
+  expect(mutations[1]).toMatchObject({ key: mutations[0].key, proof, body: {
+    reason: "Reviewed account 🛡", expectedVersion: 0, confirm: true,
+  } });
+  expect(historyCalls().map(({ page }) => page)).toEqual([1, 2]);
+  expect(screen.getByText("Interview page 2")).toBeVisible();
+  expect(JSON.stringify(window.history.state)).not.toContain(proof);
+  expect(JSON.stringify(localStorage)).not.toContain("synthetic administrator password");
+  fireEvent.click(screen.getByRole("link", { name: "Back to Users" }));
+  expect(await screen.findByText("Suspended")).toBeVisible();
+});
+
+it("requires explicit fresh reauthentication after wrong password or expired proof with the same operation", async () => {
+  respond = (request) => request.history ? history(request) : account(id, {}, {}, true);
+  mutate = (request) => {
+    if (mutations.length === 1) return failed(422, "REAUTH_FAILED");
+    if (request.action === "account-status/step-up") return stepUp();
+    return mutations.length === 3 ? failed(428, "REAUTH_REQUIRED") : receipt(request);
+  };
+  render(<App />);
+  await openSuspension();
+  setInput(nameReason, "Reviewed");
+  setInput(namePassword, "incorrect");
+  fireEvent.click(button("Confirm suspension"));
+  expect(await screen.findByText(/password was incorrect/)).toBeVisible();
+  expect(screen.getByLabelText(namePassword)).toHaveValue("");
+  expect(localStorage.getItem("token")).toBe(token);
+  setInput(namePassword, "correct");
+  fireEvent.click(button("Confirm suspension"));
+  expect(await screen.findByText(/Reauthentication expired/)).toBeVisible();
+  expect(mutations).toHaveLength(3);
+  setInput(namePassword, "correct again");
+  fireEvent.click(button("Confirm suspension"));
+  expect(await screen.findByText("User suspension confirmed.")).toBeVisible();
+  expect(mutations).toHaveLength(5);
+  expect(new Set(mutations.map(({ key }) => key)).size).toBe(1);
+});
+
+it("refreshes on a status conflict and requires a new confirmation with the refreshed version", async () => {
+  let conflict = false;
+  respond = (request) => request.history ? history(request)
+    : account(id, conflict ? { accountStatus: "suspended", accountStatusVersion: 4, accountStatusChangedAt: date } : {}, {}, true);
+  mutate = (request) => {
+    if (request.action === "account-status/step-up") return stepUp();
+    if (request.action === "suspend") {
+      conflict = true;
+      return failed(409, "STATUS_CONFLICT");
+    }
+    return failed(429, "RATE_LIMITED");
+  };
+  render(<App />);
+  await openSuspension();
+  setInput(nameReason, "Reviewed");
+  setInput(namePassword, "test password");
+  fireEvent.click(button("Confirm suspension"));
+  expect(await screen.findByText(/Review the refreshed account/)).toBeVisible();
+  fireEvent.click(await screen.findByRole("button", { name: "Reactivate User" }));
+  expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/fresh sign-in/);
+  setInput(nameReason, "New review");
+  setInput(namePassword, "test password");
+  fireEvent.click(button("Confirm reactivation"));
+  expect(await screen.findByText(/Too many attempts/)).toBeVisible();
+  expect(mutations).toHaveLength(4);
+  expect(mutations[3].key).not.toBe(mutations[1].key);
+  expect(mutations[3].body).toEqual({ reason: "New review", expectedVersion: 4, confirm: true });
+});
+
+it("retains the original payload for explicit reconciliation even after closing the dialog", async () => {
+  let observedSuspended = false;
+  respond = (request) => request.history ? history(request) : account(id, observedSuspended
+    ? { accountStatus: "suspended", accountStatusVersion: 1, accountStatusChangedAt: date } : {}, {}, true);
+  mutate = (request) => request.action === "account-status/step-up" ? stepUp()
+    : mutations.length === 2 ? failed(503, "OUTCOME_UNKNOWN") : receipt(request, true);
+  render(<App />);
+  await openSuspension();
+  setInput(nameReason, "Reviewed");
+  setInput(namePassword, "test password");
+  fireEvent.click(button("Confirm suspension"));
+  expect(await screen.findByText(/may have committed/)).toBeVisible();
+  expect(mutations).toHaveLength(2);
+  fireEvent.click(button("Close"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(button("Reconcile account status")).toHaveFocus();
+  observedSuspended = true;
+  fireEvent.click(button("Refresh account overview"));
+  expect(await overview().findByText("Suspended")).toBeVisible();
+  expect(screen.queryByText("User suspension confirmed.")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Reconcile account status" }));
+  expect(screen.getByLabelText(nameReason)).toHaveAttribute("readonly");
+  expect(screen.getByLabelText(namePassword)).toHaveValue("");
+  setInput(namePassword, "fresh reauthentication");
+  fireEvent.click(button("Reconcile original request"));
+  expect(await screen.findByText("User suspension confirmed.")).toBeVisible();
+  expect(mutations).toHaveLength(4);
+  expect(mutations[3].key).toBe(mutations[1].key);
+  expect(mutations[3].body).toEqual(mutations[1].body);
+});
+
+it.each(["cancel", "navigate", "replace", "logout"])("clears the password and rejects late proof after %s", async (exit) => {
+  respond = (request) => request.history ? history(request) : account(request.target, {}, {}, true);
+  const waiting = deferred();
+  mutate = () => waiting.promise;
+  render(<App />);
+  await openSuspension();
+  setInput(nameReason, "Reviewed");
+  setInput(namePassword, "private value");
+  const field = screen.getByLabelText(namePassword);
+  fireEvent.click(button("Confirm suspension"));
+  expect(mutations).toHaveLength(1);
+  await act(async () => {
+    if (exit === "cancel") screen.getByRole("dialog").dispatchEvent(new Event("cancel", { cancelable: true }));
+    else if (exit === "navigate") visit(otherId);
+    else {
+      const value = exit === "replace" ? replacement : null;
+      if (value === null) localStorage.removeItem("token");
+      else localStorage.setItem("token", value);
+      window.dispatchEvent(new StorageEvent("storage", { key: "token", oldValue: token, newValue: value, storageArea: localStorage }));
+    }
+  });
+  expect(field).toHaveValue("");
+  expect(mutations[0].signal.aborted).toBe(true);
+  await act(async () => waiting.resolve(stepUp()));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(mutations).toHaveLength(1);
+  if (exit === "cancel") expect(button("Suspend User")).toHaveFocus();
 });

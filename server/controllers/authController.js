@@ -1,6 +1,18 @@
 import bcrypt from "bcrypt";
-import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import User from "../models/User.js";
+import { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
+import {
+  ACCOUNT_AUTH_READ_OPTIONS,
+  ACCOUNT_STATE_FIELDS,
+  INITIAL_ACCOUNT_STATE,
+  readAccountState,
+} from "../utils/accountState.js";
+import { isSupportedRole, issueAuthToken } from "../utils/authToken.js";
+
+function invalidCredentials(res) {
+  return res.status(401).json({ success: false, message: "Invalid email or password" });
+}
 
 // Register new user
 export const registerUser = async (req, res) => {
@@ -47,6 +59,8 @@ const user = await User.create({
   name: name.trim(),
   email: normalizedEmail,
   password: hashedPassword,
+  role: "user",
+  ...INITIAL_ACCOUNT_STATE,
 });
 
 // return safe user information
@@ -99,17 +113,12 @@ export const loginUser = async (req, res) => {
     // 2. Normalize the email
     const normalizedEmail = email.trim().toLowerCase();
 
-    // 3. Find the user and explicitly include the password hash
+    // Lean keeps BSON field types and preserves the distinction between absent and null.
     const user = await User.findOne({
       email: normalizedEmail,
-    }).select("+password");
+    }, `_id name email role password ${ACCOUNT_STATE_FIELDS}`, ACCOUNT_AUTH_READ_OPTIONS).lean();
 
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid email or password",
-      });
-    }
+    if (typeof user?.password !== "string") return invalidCredentials(res);
 
     // 4. Compare the submitted password with the stored hash
     const isPasswordValid = await bcrypt.compare(
@@ -117,24 +126,20 @@ export const loginUser = async (req, res) => {
       user.password
     );
 
-    if (!isPasswordValid) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid email or password",
-      });
+    if (!isPasswordValid) return invalidCredentials(res);
+
+    const state = readAccountState(user);
+    if (state?.accountStatus !== "active" || !isSupportedRole(user.role) ||
+        !(user._id instanceof mongoose.Types.ObjectId)) {
+      return invalidCredentials(res);
     }
 
-    // 5. Generate a JWT token
-    const token = jwt.sign(
-      {
-        userId: user._id.toString(),
-        role: user.role,
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: process.env.JWT_EXPIRES_IN || "1d",
-      }
-    );
+    // A concurrent change can stale this snapshot. Protected requests check the live version.
+    const token = issueAuthToken({
+      userId: user._id.toString(),
+      role: user.role,
+      authVersion: state.authVersion,
+    });
 
     // 6. Return the token and safe user information
     return res.status(200).json({
@@ -148,8 +153,8 @@ export const loginUser = async (req, res) => {
         role: user.role,
       },
     });
-  } catch (error) {
-    console.error("Login error:", error.message);
+  } catch {
+    console.error("Login failed.");
 
     return res.status(500).json({
       success: false,
@@ -164,7 +169,7 @@ export const updateUserProfile = async (req, res) => {
     const { name, skills, experience, targetRole } = req.body;
 
     // to find the authenticated user
-    const user = await User.findById(req.user.userId);
+    const user = await User.findById(req.user.userId).select("name email role skills experience targetRole");
 
     if (!user) {
       return res.status(404).json({
@@ -247,6 +252,7 @@ export const updateUserProfile = async (req, res) => {
     }
 
     // Save updated profile
+    await recheckAuthorization(req);
     await user.save();
 
     // Return safe user information
@@ -264,6 +270,7 @@ export const updateUserProfile = async (req, res) => {
       },
     });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     console.error("Profile update error:", error.message);
 
     return res.status(500).json({

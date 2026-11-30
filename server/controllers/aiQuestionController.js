@@ -1,6 +1,8 @@
 import mongoose from "mongoose";
 import Interview from "../models/Interview.js";
 import User from "../models/User.js";
+import { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
+import { observeRequestAbort } from "../utils/requestAbort.js";
 import {
   AIQuestionConfigurationError,
   AIQuestionResponseError,
@@ -11,14 +13,7 @@ const DIFFICULTIES = new Set(["Beginner", "Intermediate", "Advanced"]);
 const ALLOWED_FIELDS = new Set(["count", "difficulty", "category"]);
 
 export const generateQuestions = async (req, res) => {
-  const requestAbortController = new AbortController();
-  const abortOnRequestAbort = () => requestAbortController.abort();
-  const abortOnResponseClose = () => {
-    if (!res.writableEnded) requestAbortController.abort();
-  };
-  req.once("aborted", abortOnRequestAbort);
-  res.once("close", abortOnResponseClose);
-  if (req.aborted || (res.destroyed && !res.writableEnded)) requestAbortController.abort();
+  const request = observeRequestAbort(req, res);
   try {
     const { interviewId } = req.params;
     if (!mongoose.isValidObjectId(interviewId)) {
@@ -62,11 +57,13 @@ export const generateQuestions = async (req, res) => {
       },
       interview: { title: interview.title, category: interview.category, difficulty: interview.difficulty },
       preferences: { count: body.count, difficulty, category },
-    }, { signal: requestAbortController.signal });
+    }, { signal: request.signal, authorize: () => recheckAuthorization(req) });
 
+    await recheckAuthorization(req);
+    if (request.signal.aborted) return;
     return res.status(200).json({ success: true, interviewId: interview._id.toString(), questions });
   } catch (error) {
-    if (requestAbortController.signal.aborted) return;
+    if (request.signal.aborted || sendAuthorizationError(res, error)) return;
     if (error instanceof AIQuestionConfigurationError) {
       return res.status(503).json({ success: false, message: error.message });
     }
@@ -84,7 +81,6 @@ export const generateQuestions = async (req, res) => {
     }
     return res.status(500).json({ success: false, message: "Failed to generate interview questions." });
   } finally {
-    req.removeListener("aborted", abortOnRequestAbort);
-    res.removeListener("close", abortOnResponseClose);
+    request.dispose();
   }
 };

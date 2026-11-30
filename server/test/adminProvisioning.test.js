@@ -285,6 +285,10 @@ test("successful provisioning creates an admin with a bcrypt cost-12 hash", asyn
   assert.equal(model.calls.find[0].email, "admin.user@example.com");
   assert.equal(model.calls.create.length, 1);
   assert.equal(model.calls.create[0].role, "admin");
+  assert.equal(model.calls.create[0].accountStatus, "active");
+  assert.equal(model.calls.create[0].authVersion, 0);
+  assert.equal(model.calls.create[0].accountStatusVersion, 0);
+  assert.equal(model.calls.create[0].accountStatusChangedAt, null);
   assert.notEqual(model.calls.create[0].password, validInput.password);
   assert.equal(await bcrypt.compare(validInput.password, model.calls.create[0].password), true);
   assert.equal(model.calls.create[0].password.length, 60);

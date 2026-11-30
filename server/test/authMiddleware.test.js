@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { signTestToken } from "./fixtures/authToken.js";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import User from "../models/User.js";
@@ -9,7 +10,7 @@ const TEST_SECRET = "auth-middleware-isolated-test-secret";
 const OTHER_SECRET = "different-auth-test-secret";
 
 function createToken(payload, options) {
-  return jwt.sign(payload, TEST_SECRET, options);
+  return signTestToken(TEST_SECRET, payload, options);
 }
 
 function createUser(userId, role, extra = {}) {
@@ -95,7 +96,7 @@ test("valid regular user uses the database identity and only selects identity fi
   assert.equal(result.nextCalls, 1);
   assert.deepEqual(result.req.user, { userId, role: "user" });
   assert.deepEqual(api.lookups, [userId]);
-  assert.deepEqual(api.projections, ["_id role"]);
+  assert.deepEqual(api.projections, ["_id role accountStatus authVersion accountStatusVersion accountStatusChangedAt"]);
   assert.equal(Object.hasOwn(result.req.user, "password"), false);
   assert.equal(JSON.stringify(result.req.user).includes("must-not-be-selected"), false);
 });
@@ -140,7 +141,7 @@ test("a missing Bearer token is rejected as an invalid token", async (t) => {
 test("invalid JWT signatures preserve the invalid-token response and skip lookup", async (t) => {
   const api = setup(t);
   const userId = new mongoose.Types.ObjectId().toString();
-  const token = jwt.sign({ userId }, OTHER_SECRET);
+  const token = signTestToken(OTHER_SECRET, { userId });
   const result = await api.invoke(`Bearer ${token}`);
 
   assertInvalidAuthentication(result);
@@ -150,7 +151,7 @@ test("invalid JWT signatures preserve the invalid-token response and skip lookup
 test("expired JWTs preserve the expired-token response and skip lookup", async (t) => {
   const api = setup(t);
   const userId = new mongoose.Types.ObjectId().toString();
-  const token = createToken({ userId }, { expiresIn: -1 });
+  const token = createToken({ userId }, { expired: true });
   const result = await api.invoke(`Bearer ${token}`);
 
   assert.equal(result.res.statusCode, 401);
@@ -272,11 +273,61 @@ test("a stale user JWT receives the current administrator database role", async 
   assert.equal(result.nextCalls, 1);
 });
 
-test("a valid token without a role claim uses the database role", async (t) => {
+test("a token missing any required claim is rejected before lookup", async (t) => {
   const userId = new mongoose.Types.ObjectId().toString();
-  const api = setup(t, (requestedId) => createUser(requestedId, "user"));
-  const result = await api.invoke(`Bearer ${createToken({ userId })}`);
+  const api = setup(t);
+  for (const claim of ["role", "authVersion", "tokenVersion", "jti", "iss", "aud", "exp"]) {
+    assertInvalidAuthentication(await api.invoke(`Bearer ${createToken({ userId, [claim]: undefined })}`));
+  }
+  assertInvalidAuthentication(await api.invoke(`Bearer ${createToken({ userId }, { noTimestamp: true })}`));
+  assert.deepEqual(api.lookups, []);
+});
 
-  assert.deepEqual(result.req.user, { userId, role: "user" });
-  assert.equal(result.nextCalls, 1);
+test("legacy tokens, unsupported algorithms, and malformed claims never reach the database", async (t) => {
+  const userId = new mongoose.Types.ObjectId().toString();
+  const api = setup(t);
+  const badClaims = [
+    { role: "superadmin" },
+    { tokenVersion: 2 },
+    { authVersion: "0" },
+    { authVersion: -1 },
+    { authVersion: Number.MAX_SAFE_INTEGER + 1 },
+    { jti: "predictable" },
+    { iss: "other" },
+    { aud: "other" },
+    { aud: ["prepx-api"] },
+    { iat: Math.floor(Date.now() / 1000) + 60 },
+    { exp: 1 },
+    { exp: Number.MAX_SAFE_INTEGER + 1 },
+  ];
+  const tokens = [
+    jwt.sign({ userId, role: "user" }, TEST_SECRET, { expiresIn: "1d" }),
+    createToken({ userId }, { algorithm: "HS384" }),
+    ...badClaims.map((claims) => createToken({ userId, ...claims })),
+  ];
+  for (const token of tokens) assertInvalidAuthentication(await api.invoke(`Bearer ${token}`));
+  assert.deepEqual(api.lookups, []);
+});
+
+test("current account state rejects revoked tokens, suspension, and malformed data", async (t) => {
+  const userId = new mongoose.Types.ObjectId().toString();
+  let state;
+  const api = setup(t, () => createUser(userId, "user", state));
+  const changedAt = new Date();
+  const token = createToken({ userId });
+  for (state of [
+    { authVersion: 1 },
+    { accountStatus: "suspended", authVersion: 1, accountStatusVersion: 1, accountStatusChangedAt: changedAt },
+    { authVersion: null },
+    { accountStatus: null },
+    { accountStatusVersion: null },
+    { authVersion: "0" },
+    { accountStatus: "pending" },
+    { accountStatusVersion: 1 },
+    { accountStatusChangedAt: changedAt },
+  ]) {
+    assertInvalidAuthentication(await api.invoke(`Bearer ${token}`));
+  }
+  state = { accountStatus: "suspended", authVersion: 1, accountStatusVersion: 1, accountStatusChangedAt: changedAt };
+  assertInvalidAuthentication(await api.invoke(`Bearer ${createToken({ userId, authVersion: 1 })}`));
 });

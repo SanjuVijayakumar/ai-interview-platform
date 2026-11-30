@@ -3,14 +3,18 @@ import mongoose from "mongoose";
 import Interview from "../models/Interview.js";
 import InterviewResult from "../models/InterviewResult.js";
 import Question from "../models/Question.js";
-import authMiddleware from "../middleware/authMiddleware.js";
+import authMiddleware, {
+  AuthorizationError, recheckAuthorization, sendAuthorizationError,
+} from "../middleware/authMiddleware.js";
 import { createSessionAnswerSnapshots, sessionPayload } from "../utils/mockSessionData.js";
 import { evaluateInterviewSession } from "../services/aiAnswerEvaluationService.js";
 import { sanitizeInterviewResult } from "../utils/interviewResultSerialization.js";
+import { observeRequestAbort } from "../utils/requestAbort.js";
 
 const router = express.Router();
 const MAX_ANSWER_LENGTH = 20000;
 const MAX_EVALUATION_ATTEMPTS = 3;
+const EVALUATION_LEASE_MS = 10 * 60 * 1000;
 router.use(authMiddleware);
 
 function validId(value) {
@@ -49,6 +53,45 @@ function validEvaluationSnapshots(session) {
   });
 }
 
+function claimIdentity(claim) {
+  return {
+    _id: claim._id,
+    user: claim.user,
+    status: "completed",
+    evaluationStatus: "pending",
+    evaluationAttemptCount: claim.evaluationAttemptCount,
+    evaluationStartedAt: claim.evaluationStartedAt,
+    evaluationClaimExpiresAt: claim.evaluationClaimExpiresAt,
+  };
+}
+
+function leaseCondition(comparison) {
+  return { $and: [
+    { $eq: [{ $type: "$evaluationClaimExpiresAt" }, "date"] },
+    { $eq: [{ $type: "$evaluationStartedAt" }, "date"] },
+    { [comparison]: ["$evaluationClaimExpiresAt", "$$NOW"] },
+  ] };
+}
+
+function failClaim(filter, code) {
+  return InterviewResult.findOneAndUpdate(filter, {
+    $set: { evaluationStatus: "failed", evaluationFailedAt: new Date(), evaluationErrorCode: code },
+    $unset: { evaluationClaimExpiresAt: "" },
+  }, { returnDocument: "after" });
+}
+
+async function recoverExpiredClaim(req, owned) {
+  const { evaluationStartedAt, evaluationClaimExpiresAt, evaluationAttemptCount } = owned;
+  // Legacy claims have no lease and are left alone. Only inspect this owned session.
+  if (!(evaluationStartedAt instanceof Date) || !(evaluationClaimExpiresAt instanceof Date) ||
+      evaluationClaimExpiresAt.getTime() - evaluationStartedAt.getTime() !== EVALUATION_LEASE_MS ||
+      evaluationClaimExpiresAt.getTime() > Date.now() ||
+      !Number.isSafeInteger(evaluationAttemptCount) || evaluationAttemptCount < 1 ||
+      evaluationAttemptCount > MAX_EVALUATION_ATTEMPTS) return null;
+  await recheckAuthorization(req);
+  return failClaim({ ...claimIdentity(owned), $expr: leaseCondition("$lte") }, "evaluation_interrupted");
+}
+
 router.get("/mock-sessions/:sessionId/evaluation", async (req, res) => {
   try {
     if (!validId(req.params.sessionId)) return res.status(400).json({ success: false, message: "Invalid session ID" });
@@ -61,6 +104,7 @@ router.get("/mock-sessions/:sessionId/evaluation", async (req, res) => {
 });
 
 router.post("/mock-sessions/:sessionId/evaluation", async (req, res) => {
+  const request = observeRequestAbort(req, res);
   try {
     if (!validId(req.params.sessionId)) return res.status(400).json({ success: false, message: "Invalid session ID" });
     const body = req.body;
@@ -77,18 +121,32 @@ router.post("/mock-sessions/:sessionId/evaluation", async (req, res) => {
 
     const current = owned.evaluationStatus || "not-requested";
     if (current === "completed") return res.status(200).json({ success: true, ...evaluationStatusPayload(owned, true) });
-    if (current === "pending") return res.status(202).json({ success: true, ...evaluationStatusPayload(owned) });
+    if (current === "pending") {
+      const recovered = await recoverExpiredClaim(req, owned);
+      if (recovered) return res.status(409).json({ success: false, ...evaluationStatusPayload(recovered) });
+      return res.status(202).json({ success: true, ...evaluationStatusPayload(owned) });
+    }
     if (current === "failed" && !retry) return res.status(409).json({ success: false, ...evaluationStatusPayload(owned) });
     if (retry && current !== "failed") return res.status(409).json({ success: false, message: "Retry is available only after a failed evaluation", ...evaluationStatusPayload(owned) });
-    if ((owned.evaluationAttemptCount || 0) >= MAX_EVALUATION_ATTEMPTS) return res.status(409).json({ success: false, message: "Evaluation retry limit reached", ...evaluationStatusPayload(owned) });
-
-    const now = new Date();
+    const attemptCount = owned.evaluationAttemptCount ?? 0;
+    if (!Number.isSafeInteger(attemptCount) || attemptCount < 0 || attemptCount >= MAX_EVALUATION_ATTEMPTS) {
+      return res.status(409).json({ success: false, message: "Evaluation retry limit reached", ...evaluationStatusPayload(owned) });
+    }
     const eligible = retry
-      ? { evaluationStatus: "failed", evaluationAttemptCount: { $lt: MAX_EVALUATION_ATTEMPTS } }
+      ? { evaluationStatus: "failed" }
       : { $or: [{ evaluationStatus: "not-requested" }, { evaluationStatus: { $exists: false } }, { evaluationStatus: null }] };
+    const observedAttempt = attemptCount === 0
+      ? { $or: [{ evaluationAttemptCount: 0 }, { evaluationAttemptCount: { $exists: false } }] }
+      : { evaluationAttemptCount: attemptCount };
+    await recheckAuthorization(req);
+    request.signal.throwIfAborted();
+    const now = new Date();
     const claimed = await InterviewResult.findOneAndUpdate(
-      { _id: owned._id, user: req.user.userId, status: "completed", completedAt: { $type: "date" }, ...eligible },
-      { $set: { evaluationStatus: "pending", evaluationRequestedAt: now, evaluationStartedAt: now, evaluationFailedAt: null, evaluationErrorCode: null }, $inc: { evaluationAttemptCount: 1 } },
+      { _id: owned._id, user: req.user.userId, status: "completed", completedAt: { $type: "date" },
+        $and: [observedAttempt], ...eligible },
+      { $set: { evaluationStatus: "pending", evaluationRequestedAt: now, evaluationStartedAt: now,
+        evaluationClaimExpiresAt: new Date(now.getTime() + EVALUATION_LEASE_MS),
+        evaluationFailedAt: null, evaluationErrorCode: null }, $inc: { evaluationAttemptCount: 1 } },
       { returnDocument: "after", runValidators: true }
     );
     if (!claimed) {
@@ -100,9 +158,14 @@ router.post("/mock-sessions/:sessionId/evaluation", async (req, res) => {
       return res.status(409).json({ success: false, ...evaluationStatusPayload(latest) });
     }
 
-    const attempt = claimed.evaluationAttemptCount;
+    const claim = claimIdentity(claimed);
+    const remainingLease = Math.min(EVALUATION_LEASE_MS, claim.evaluationClaimExpiresAt.getTime() - Date.now());
+    const leaseSignal = remainingLease > 0 ? AbortSignal.timeout(remainingLease) : AbortSignal.abort();
+    const signal = AbortSignal.any([request.signal, leaseSignal]);
     try {
-      const { persistencePayload, clientPayload } = await evaluateInterviewSession(claimed);
+      const { persistencePayload, clientPayload } = await evaluateInterviewSession(claimed, {
+        signal, authorize: () => recheckAuthorization(req),
+      });
       if (!persistencePayload || !clientPayload || !Array.isArray(persistencePayload.answers) || !Array.isArray(clientPayload.answers)) {
         const error = new Error("invalid_output"); error.code = "invalid_output"; throw error;
       }
@@ -114,32 +177,46 @@ router.post("/mock-sessions/:sessionId/evaluation", async (req, res) => {
           score: answer.score, feedback: answer.feedback } : answer.toObject();
       });
       const { answers: _answers, evaluationStatus: _status, evaluationCompletedAt: _completedAt, ...summary } = persistencePayload;
+      await recheckAuthorization(req);
+      signal.throwIfAborted();
       const completedAt = new Date();
       const saved = await InterviewResult.findOneAndUpdate(
-        { _id: claimed._id, user: req.user.userId, evaluationStatus: "pending", evaluationAttemptCount: attempt },
-        { $set: { ...summary, answers: mergedAnswers, evaluationStatus: "completed", evaluationCompletedAt: completedAt, evaluationFailedAt: null, evaluationErrorCode: null } },
+        { ...claim, $expr: leaseCondition("$gt") },
+        { $set: { ...summary, answers: mergedAnswers, evaluationStatus: "completed", evaluationCompletedAt: completedAt,
+          evaluationFailedAt: null, evaluationErrorCode: null }, $unset: { evaluationClaimExpiresAt: "" } },
         { returnDocument: "after", runValidators: true }
       );
       if (!saved) {
+        const expired = await failClaim({ ...claim, $expr: leaseCondition("$lte") }, "evaluation_interrupted");
+        if (expired) return res.status(409).json({ success: false, ...evaluationStatusPayload(expired) });
         const latest = await InterviewResult.findOne({ _id: claimed._id, user: req.user.userId });
         return res.status(latest?.evaluationStatus === "completed" ? 200 : 409).json({ success: Boolean(latest), ...evaluationStatusPayload(latest || {}, true) });
       }
       return res.status(200).json({ success: true, ...evaluationStatusPayload(saved, true) });
     } catch (error) {
-      const code = typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "evaluation_failed";
-      const failed = await InterviewResult.findOneAndUpdate(
-        { _id: claimed._id, user: req.user.userId, evaluationStatus: "pending", evaluationAttemptCount: attempt },
-        { $set: { evaluationStatus: "failed", evaluationFailedAt: new Date(), evaluationErrorCode: code } },
-        { returnDocument: "after" }
-      );
+      const unauthorized = error instanceof AuthorizationError;
+      const interrupted = unauthorized || signal.aborted;
+      const code = interrupted ? "evaluation_interrupted"
+        : typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "evaluation_failed";
+      let failed;
+      try {
+        failed = await failClaim(claim, code);
+      } catch (settlementError) {
+        if (!interrupted) throw settlementError;
+        console.error("Interrupted evaluation claim could not be settled.");
+      }
+      if (unauthorized || request.signal.aborted) throw error;
       if (!failed) {
         const latest = await InterviewResult.findOne({ _id: claimed._id, user: req.user.userId });
         return res.status(latest?.evaluationStatus === "completed" ? 200 : 409).json({ success: Boolean(latest), ...evaluationStatusPayload(latest || {}, true) });
       }
       return res.status(502).json({ success: false, ...evaluationStatusPayload(failed) });
     }
-  } catch {
+  } catch (error) {
+    if (request.signal.aborted || sendAuthorizationError(res, error)) return;
     return res.status(500).json({ success: false, message: "Failed to start evaluation" });
+  } finally {
+    request.dispose();
   }
 });
 
@@ -182,6 +259,8 @@ router.post("/interviews/:interviewId/sessions", async (req, res) => {
       return res.status(400).json({ success: false, message: "Add at least one question before starting a mock interview" });
     }
 
+    const answers = createSessionAnswerSnapshots(questions);
+    await recheckAuthorization(req);
     const startedAt = new Date();
     const session = await InterviewResult.create({
       user: req.user.userId,
@@ -189,10 +268,11 @@ router.post("/interviews/:interviewId/sessions", async (req, res) => {
       status: "in-progress",
       startedAt,
       totalQuestions: questions.length,
-      answers: createSessionAnswerSnapshots(questions),
+      answers,
     });
     return res.status(201).json({ success: true, message: "Mock interview session created", session: sessionPayload(session) });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     if (error.name === "ValidationError" || error.name === "CastError") {
       return res.status(400).json({ success: false, message: error.message });
     }
@@ -228,6 +308,7 @@ router.patch("/mock-sessions/:sessionId/answers/:questionId", async (req, res) =
       return res.status(413).json({ success: false, message: `Answer must be ${MAX_ANSWER_LENGTH} characters or fewer` });
     }
 
+    await recheckAuthorization(req);
     const session = await InterviewResult.findOneAndUpdate(
       {
         _id: sessionId,
@@ -261,6 +342,7 @@ router.patch("/mock-sessions/:sessionId/answers/:questionId", async (req, res) =
       },
     });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     if (error.name === "ValidationError" || error.name === "CastError") {
       return res.status(400).json({ success: false, message: error.message });
     }
@@ -288,6 +370,7 @@ router.post("/mock-sessions/:sessionId/complete", async (req, res) => {
       return res.status(409).json({ success: false, message: "Session has no valid start time" });
     }
 
+    await recheckAuthorization(req);
     const completedAt = new Date();
     const durationSeconds = Math.max(0, Math.floor((completedAt.getTime() - new Date(existing.startedAt).getTime()) / 1000));
     const session = await InterviewResult.findOneAndUpdate(
@@ -304,6 +387,7 @@ router.post("/mock-sessions/:sessionId/complete", async (req, res) => {
     }
     return res.status(409).json({ success: false, message: "Session could not be completed" });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     if (error.name === "ValidationError" || error.name === "CastError") {
       return res.status(400).json({ success: false, message: error.message });
     }

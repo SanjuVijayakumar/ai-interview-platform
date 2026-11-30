@@ -89,7 +89,9 @@ test("MongoDB user details enforce scalar ownership, nullable fields and fixed q
   const details = await getAdminUserDetails(userId, {}, models);
   assert.deepEqual(details, {
     user: { id: userId.toHexString(), name: "Fixture", email: "fixture@example.test", role: "user",
-      createdAt: createdAt.toISOString(), skills: [], experience: 0, targetRole: "" },
+      createdAt: createdAt.toISOString(), skills: [], experience: 0, targetRole: "",
+      accountStatus: "active", accountStatusVersion: 0, accountStatusChangedAt: null },
+    accountManagementAvailable: false,
     interviews: { total: 3, completed: 1, pending: 2 },
     attempts: { total: 13, completed: 10, inProgress: 2, unknownStatus: 1 },
     evaluations: { status: { "not-requested": 1, pending: 1, completed: 6, failed: 1, unknown: 1 },
@@ -128,7 +130,9 @@ test("MongoDB user details enforce scalar ownership, nullable fields and fixed q
   assert.equal(commands.length, 3);
   assert.deepEqual(await getAdminUserDetails(empty, {}, models), {
     user: { id: empty.toHexString(), name: null, email: null, role: null, createdAt: null,
-      skills: null, experience: null, targetRole: null },
+      skills: null, experience: null, targetRole: null, accountStatus: "active",
+      accountStatusVersion: 0, accountStatusChangedAt: null },
+    accountManagementAvailable: false,
     interviews: { total: 0, completed: 0, pending: 0 },
     attempts: { total: 0, completed: 0, inProgress: 0, unknownStatus: 0 },
     evaluations: { status: { "not-requested": 0, pending: 0, completed: 0, failed: 0, unknown: 0 },
@@ -138,6 +142,14 @@ test("MongoDB user details enforce scalar ownership, nullable fields and fixed q
   assert.equal(await getAdminUserDetails(id(), {}, models), null);
   assert.equal(await getAdminUserInterviews(id(), { page: 1, limit: 25 }, models), null);
   assert.equal(commands.length, 2);
+
+  const { BSONSymbol } = mongoose.mongo.BSON;
+  await models.User.collection.updateOne({ _id: empty }, { $set: { accountStatus: new BSONSymbol("active") } });
+  const malformed = await getAdminUserDetails(empty, {}, models);
+  assert.equal(malformed.user.accountStatus, "unknown");
+  assert.equal(malformed.user.accountStatusVersion, null);
+  assert.equal(malformed.user.accountStatusChangedAt, null);
+  assert.equal(Object.hasOwn(malformed.user, "authVersion"), false);
 
   for (const [label, command] of [["overview", overviewCommand], ["history page", pageCommand], ["history attempts", attemptsCommand]]) {
     const { find, aggregate, filter, projection, sort, skip, limit, pipeline, collation, maxTimeMS } = command;

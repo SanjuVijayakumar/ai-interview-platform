@@ -12,8 +12,9 @@ const user = {
   email: "ada@example.test",
   role: "admin",
   createdAt: "2026-01-02T03:04:05.000Z",
+  accountStatus: "active",
 };
-const legacyUser = { id: null, name: null, email: null, role: null, createdAt: null };
+const legacyUser = { id: null, name: null, email: null, role: null, createdAt: null, accountStatus: "unknown" };
 
 function listing(users = [user], { page = 1, limit = 25, totalRecords = users.length } = {}) {
   return { users, pagination: { page, limit, totalRecords, totalPages: Math.ceil(totalRecords / limit) } };

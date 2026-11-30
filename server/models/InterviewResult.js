@@ -125,6 +125,7 @@ const interviewResultSchema = new mongoose.Schema(
     },
     evaluationRequestedAt: { type: Date, default: null },
     evaluationStartedAt: { type: Date, default: null },
+    evaluationClaimExpiresAt: { type: Date },
     evaluationCompletedAt: { type: Date, default: null },
     evaluationFailedAt: { type: Date, default: null },
     evaluationErrorCode: { type: String, default: null },

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useOutletContext } from "react-router-dom";
-import { AdminDate, AdminUserAvatar, AdminUserRoleBadge } from "../components/admin/AdminUserFields.jsx";
+import { AdminAccountStatusBadge, AdminDate, AdminUserAvatar, AdminUserRoleBadge } from "../components/admin/AdminUserFields.jsx";
 import { getAdminUsers } from "../services/adminUsersService.js";
 import {
   ADMIN_USERS_PATH, DEFAULT_USER_QUERY, isAdminUserId, maxAdminPage, PAGE_SIZES, USER_COLUMNS,
@@ -13,7 +13,7 @@ const input = "theme-input min-h-11 rounded-xl border px-3 py-2 text-sm";
 function UsersTable({ query, users, loading, emptyMessage, onSort, listingScope }) {
   return (
     <div role="region" aria-label="User listing" tabIndex={0} className="theme-focus-ring overflow-x-auto">
-      <table className="w-full min-w-[46rem] table-fixed text-left text-sm">
+      <table className="w-full min-w-[56rem] table-fixed text-left text-sm">
         <caption className="sr-only">Administrator user listing</caption>
         <thead className="theme-inset-surface theme-text-secondary">
           <tr>
@@ -33,18 +33,19 @@ function UsersTable({ query, users, loading, emptyMessage, onSort, listingScope 
                 </th>
               );
             })}
+            <th scope="col" className="px-4">Account Status</th>
             <th scope="col" className="px-4">Actions</th>
           </tr>
         </thead>
         <tbody className="divide-y theme-dividers">
           {loading && Array.from({ length: 5 }, (_, index) => (
             <tr key={index} aria-hidden="true">
-              {[...USER_COLUMNS, ["actions"]].map(([field]) => (
+              {[...USER_COLUMNS, ["accountStatus"], ["actions"]].map(([field]) => (
                 <td key={field} className="px-4 py-5"><div className="theme-raised-surface h-4 w-3/4 rounded" /></td>
               ))}
             </tr>
           ))}
-          {users?.map(({ id, name, email, role, createdAt }, index) => {
+          {users?.map(({ id, name, email, role, accountStatus, createdAt }, index) => {
             return (
               <tr key={id ?? `legacy-${index}`} className="theme-hover-surface">
                 <th scope="row" className="px-4 py-3 font-medium">
@@ -58,6 +59,7 @@ function UsersTable({ query, users, loading, emptyMessage, onSort, listingScope 
                 <td className="theme-text-secondary px-4 py-3">
                   <AdminDate value={createdAt} />
                 </td>
+                <td className="px-4 py-3"><AdminAccountStatusBadge status={accountStatus} /></td>
                 <td className="px-4 py-3">
                   {isAdminUserId(id) && (
                     <Link to={`${ADMIN_USERS_PATH}/${id}`} state={{ listingScope, userQuery: query }}
@@ -71,7 +73,7 @@ function UsersTable({ query, users, loading, emptyMessage, onSort, listingScope 
             );
           })}
           {emptyMessage && (
-            <tr><td colSpan={5} className="theme-text-secondary px-4 py-10 text-center">{emptyMessage}</td></tr>
+            <tr><td colSpan={6} className="theme-text-secondary px-4 py-10 text-center">{emptyMessage}</td></tr>
           )}
         </tbody>
       </table>
@@ -106,7 +108,8 @@ function AdminUsers({ capability, listingScope, initialQuery }) {
       data: previous?.query === query && previous.capability === capability ? previous.data : null,
     }));
     try {
-      const data = await getAdminUsers({ ...query, role: query.role || undefined, capability, signal: controller.signal });
+      const data = await getAdminUsers({ ...query, role: query.role || undefined,
+        accountStatus: query.accountStatus || undefined, capability, signal: controller.signal });
       if (isCurrent()) setResult({ capability, query, data, loading: false, error: false });
     } catch {
       if (isCurrent()) setResult((previous) => ({ ...previous, loading: false, error: true }));
@@ -133,7 +136,7 @@ function AdminUsers({ capability, listingScope, initialQuery }) {
   const maxPage = maxAdminPage(query.limit);
   const outOfRange = data?.users.length === 0 && query.page > Math.max(totalPages, 1);
   const emptyMessage = data?.users.length === 0 && (outOfRange ? "No users on this page."
-    : query.search || query.role ? "No users match your filters."
+    : query.search || query.role || query.accountStatus ? "No users match your filters."
       : totalRecords === 0 ? "No user accounts have been registered." : "No users on this page.");
 
   function updateQuery(changes) {
@@ -146,7 +149,7 @@ function AdminUsers({ capability, listingScope, initialQuery }) {
 
   function clearFilters() {
     setDraft("");
-    updateQuery({ search: "", role: "" });
+    updateQuery({ search: "", role: "", accountStatus: "" });
   }
 
   function goToPage(page) {
@@ -158,7 +161,6 @@ function AdminUsers({ capability, listingScope, initialQuery }) {
       <div className="theme-welcome-card flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-5 sm:p-6">
         <div>
           <h2 id="admin-users-title" className="text-2xl font-bold tracking-tight sm:text-3xl">User Management</h2>
-          <p className="mt-1 text-sm theme-text-secondary">Browse registered accounts by name, email, and role.</p>
           {data && <p className="mt-3 text-sm font-semibold">{numberFormat.format(totalRecords)} matching records</p>}
         </div>
         <button type="button" className={button} onClick={load} disabled={loading}>
@@ -191,7 +193,16 @@ function AdminUsers({ capability, listingScope, initialQuery }) {
               <option value="admin">Administrators</option>
             </select>
           </label>
-          <button type="button" className={button} onClick={clearFilters} disabled={!draft && !query.role}>Clear Filters</button>
+          <label className="flex flex-col gap-1.5 text-sm font-medium">
+            Account Status
+            <select className={input} value={query.accountStatus} onChange={(event) => updateQuery({ accountStatus: event.target.value })}>
+              <option value="">All statuses</option>
+              <option value="active">Active</option>
+              <option value="suspended">Suspended</option>
+            </select>
+          </label>
+          <button type="button" className={button} onClick={clearFilters}
+            disabled={!draft && !query.role && !query.accountStatus}>Clear Filters</button>
         </div>
         <UsersTable query={query} users={data?.users} loading={loading && !data}
           emptyMessage={emptyMessage} onSort={sortBy} listingScope={listingScope} />

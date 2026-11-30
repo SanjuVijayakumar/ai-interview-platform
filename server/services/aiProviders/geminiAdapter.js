@@ -72,13 +72,17 @@ export async function createAIAdapter({ apiKey, model, timeoutMs, client: inject
   }
 
   return {
-    async generate({ systemInstruction, userPrompt, responseSchema, maxOutputTokens, timeoutMs: requestTimeoutMs, signal, retry503 = false, correlationId } = {}) {
+    async generate({
+      systemInstruction, userPrompt, responseSchema, maxOutputTokens, timeoutMs: requestTimeoutMs,
+      signal, retry503 = false, authorizeRetry, correlationId,
+    } = {}) {
       const requestTimeout = requestTimeoutMs ?? timeoutMs;
       const deadline = requestTimeout ? Date.now() + requestTimeout : undefined;
       const maxAttempts = retry503 ? 3 : 1;
       let response;
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         const attemptNumber = attempt + 1;
+        if (attempt > 0 && authorizeRetry && !signal?.aborted) await authorizeRetry();
         if (signal?.aborted) throw callerCancelledError({ correlationId, attempt: attemptNumber, maxAttempts, timeoutMs: requestTimeout, model });
         const remainingTimeout = deadline === undefined ? requestTimeout : Math.max(0, deadline - Date.now());
         if (remainingTimeout === 0) {

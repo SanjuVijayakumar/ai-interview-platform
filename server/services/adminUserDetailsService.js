@@ -2,10 +2,13 @@ import mongoose from "mongoose";
 import User from "../models/User.js";
 import Interview from "../models/Interview.js";
 import InterviewResult from "../models/InterviewResult.js";
+import { accountManagementEnabled } from "../config/accountStatusRelease.js";
+import { readBsonNumber } from "../utils/accountState.js";
+import { ACCOUNT_STATE_PROJECTION, serializeAccountState } from "../utils/adminAccountState.js";
 
 const MODELS = { User, Interview, InterviewResult };
 const QUERY_OPTIONS = { maxTimeMS: 3_000, collation: { locale: "simple" } };
-const PROFILE_FIELDS = { _id: 1, name: 1, email: 1, role: 1, createdAt: 1, skills: 1, experience: 1, targetRole: 1 };
+const PROFILE_FIELDS = { _id: 1, name: 1, email: 1, role: 1, createdAt: 1, skills: 1, experience: 1, targetRole: 1, ...ACCOUNT_STATE_PROJECTION };
 const HISTORY_FIELDS = { _id: 1, title: 1, category: 1, difficulty: 1, createdAt: 1 };
 const EVALUATION_STATUSES = ["not-requested", "pending", "completed", "failed", "unknown"];
 const DIFFICULTIES = new Set(["Beginner", "Intermediate", "Advanced"]);
@@ -36,14 +39,16 @@ function ownedBy(userId) {
 }
 
 function serializeProfile(user) {
+  const experience = readBsonNumber(user.experience);
   return {
     id: objectId(user._id),
     name: textField(user.name),
     email: typeof user.email === "string" && /^[^\s@]+@[^\s@]+$/.test(user.email) ? user.email : null,
     role: user.role === "admin" || user.role === "user" ? user.role : null,
+    ...serializeAccountState(user),
     createdAt: timestamp(user.createdAt),
     skills: Array.isArray(user.skills) && user.skills.every((skill) => typeof skill === "string") ? user.skills : null,
-    experience: Number.isFinite(user.experience) && user.experience >= 0 ? user.experience : null,
+    experience: Number.isFinite(experience) && experience >= 0 ? experience : null,
     targetRole: typeof user.targetRole === "string" ? user.targetRole : null,
   };
 }
@@ -102,7 +107,7 @@ function overviewPipeline(userId, interviewsCollection) {
 }
 
 export async function getAdminUserDetails(userId, _options, models = MODELS) {
-  const user = await models.User.findById(userId, PROFILE_FIELDS, QUERY_OPTIONS).lean().exec();
+  const user = await models.User.findById(userId, PROFILE_FIELDS, { ...QUERY_OPTIONS, promoteValues: false }).lean().exec();
   if (!user) return null;
 
   const [summary = {}] = await models.InterviewResult.aggregate(
@@ -112,6 +117,7 @@ export async function getAdminUserDetails(userId, _options, models = MODELS) {
     completed = 0, inProgress = 0, scoredAttempts = 0, scoreSum = 0 } = summary;
   return {
     user: serializeProfile(user),
+    accountManagementAvailable: accountManagementEnabled(),
     interviews: { total: interviewTotal, completed: completedInterviews, pending: interviewTotal - completedInterviews },
     attempts: { total: attemptTotal, completed, inProgress, unknownStatus: attemptTotal - completed - inProgress },
     evaluations: {

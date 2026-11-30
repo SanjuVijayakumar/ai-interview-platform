@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import express from "express";
-import jwt from "jsonwebtoken";
+import { signTestToken } from "./fixtures/authToken.js";
 import mongoose from "mongoose";
 import { createServer } from "node:http";
 import mockSessionRoutes from "../routes/mockSessionRoutes.js";
@@ -63,9 +63,9 @@ async function withApi(t, { session = makeSession(), beforeClaim, findOne } = {}
     },
   });
   InterviewResult.findOneAndUpdate = async (filter, update) => {
-    if (filter.status === "completed") {
+    if (update.$inc?.evaluationAttemptCount === 1) {
       claimFilter = filter;
-      if (beforeClaim) return beforeClaim({ filter, current, claimCount: ++claimCount });
+      if (beforeClaim) return beforeClaim({ filter, update, current, claimCount: ++claimCount });
       claimCount += 1;
       if (filter.completedAt?.$type !== "date" || !(current.completedAt instanceof Date) ||
           current.status !== "completed" || String(current.user) !== String(filter.user)) return null;
@@ -95,7 +95,7 @@ async function withApi(t, { session = makeSession(), beforeClaim, findOne } = {}
     else process.env.JWT_SECRET = oldSecret;
   });
 
-  const token = jwt.sign({ userId: String(userId), role: "user" }, testSecret);
+  const token = signTestToken(testSecret, { userId: String(userId), role: "user" });
   const request = async (path, { method = "GET", body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
       method,
@@ -295,7 +295,7 @@ test("result collection and individual HTTP responses sanitize previously persis
     if (oldSecret === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = oldSecret;
   });
-  const token = jwt.sign({ userId: String(userId), role: "user" }, testSecret);
+  const token = signTestToken(testSecret, { userId: String(userId), role: "user" });
   for (const path of ["/api/results", `/api/results/${sessionId}`]) {
     const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(response.status, 200);
@@ -314,11 +314,11 @@ test("concurrent evaluation requests cannot both claim a session", async (t) => 
   let attempts = 0;
   const api = await withApi(t, {
     session: makeSession(),
-    beforeClaim: async ({ current: latest }) => {
+    beforeClaim: async ({ current: latest, update }) => {
       if (status !== "not-requested") return null;
       status = "pending";
       attempts += 1;
-      const claimed = { ...latest, evaluationStatus: "pending", evaluationAttemptCount: attempts };
+      const claimed = { ...latest, ...update.$set, evaluationAttemptCount: attempts };
       Object.assign(latest, claimed);
       return claimed;
     },

@@ -5,7 +5,8 @@ import mongoose from "mongoose";
 import User from "../models/User.js";
 import { getAdminUsers, parseAdminUsersQuery } from "../services/adminUsersService.js";
 
-const fields = { _id: 1, name: 1, email: 1, role: 1, createdAt: 1 };
+const fields = { _id: 1, name: 1, email: 1, role: 1, createdAt: 1, accountStatus: 1,
+  authVersion: 1, accountStatusVersion: 1, accountStatusChangedAt: 1 };
 const queryOptions = { collation: { locale: "simple" }, maxTimeMS: 3_000 };
 const id = (suffix) => new mongoose.Types.ObjectId(suffix.toString().padStart(24, "0"));
 
@@ -22,6 +23,10 @@ test("listing query validation applies defaults and enforces inclusive bounds", 
   assert.equal(parseAdminUsersQuery("search=" + "a".repeat(100)).search.length, 100);
   assert.equal(parseAdminUsersQuery("search=%20a%20").search, "a");
   assert.equal(parseAdminUsersQuery("search=++").search, "");
+  assert.equal(parseAdminUsersQuery("accountStatus=suspended").accountStatus, "suspended");
+  for (const query of ["accountStatus=", "accountStatus=unknown", "accountStatus=active&accountStatus=suspended"]) {
+    assert.equal(parseAdminUsersQuery(query), null);
+  }
 });
 
 test("listing builds matching bounded queries and escapes regex syntax", async () => {
@@ -39,7 +44,7 @@ test("listing builds matching bounded queries and escapes regex syntax", async (
     find(filter, projection, options) {
       assert.deepEqual(filter, countFilter);
       assert.deepEqual(projection, fields);
-      assert.deepEqual(options, queryOptions);
+      assert.deepEqual(options, { ...queryOptions, promoteValues: false });
       assert.equal(filter.role, "admin");
       assert.deepEqual(Object.keys(filter), ["role", "$or"]);
       for (const pattern of [filter.$or[0].name, filter.$or[1].email]) {
@@ -84,7 +89,7 @@ test("listing maps malformed legacy fields to null and preserves row counts", as
     },
   };
   const result = await getAdminUsers(parseAdminUsersQuery(""), model);
-  const empty = { id: null, name: null, email: null, role: null, createdAt: null };
+  const empty = { id: null, name: null, email: null, role: null, createdAt: null, accountStatus: "active" };
   assert.deepEqual(result, {
     users: [empty, { ...empty, id: id(1).toHexString() }, { ...empty, id: id(2).toHexString() }],
     pagination: { page: 1, limit: 25, totalRecords: 3, totalPages: 1 },
@@ -147,7 +152,7 @@ test("MongoDB listing matches literals, sorts pages, and inspects query plans", 
   const defaultPage = await list();
   await explain("Default listing");
   assert.deepEqual(ids(defaultPage), hex([4, 1, 3, 2, 5]));
-  assert.deepEqual(defaultPage.users[4], { id: id(5).toHexString(), name: null, email: null, role: null, createdAt: null });
+  assert.deepEqual(defaultPage.users[4], { id: id(5).toHexString(), name: null, email: null, role: null, createdAt: null, accountStatus: "active" });
   assert.deepEqual(ids(await list("search=%5Bqa%5D")), hex([3, 2]));
   assert.deepEqual(ids(await list("search=A%2BTEAM%40EXAMPLE")), hex([1]));
   const combined = await list("search=BETA&role=admin");
@@ -155,6 +160,7 @@ test("MongoDB listing matches literals, sorts pages, and inspects query plans", 
   assert.deepEqual(combined.users, [{
     id: id(2).toHexString(), name: "Beta [QA]", email: "b@example.test", role: "admin",
     createdAt: earlier.toISOString(),
+    accountStatus: "active",
   }]);
   assert.equal(combined.pagination.totalRecords, 1);
 
@@ -174,4 +180,28 @@ test("MongoDB listing matches literals, sorts pages, and inspects query plans", 
   assert.deepEqual(await list("search=missing"), {
     users: [], pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 },
   });
+
+  const { BSONSymbol, Decimal128, Long } = mongoose.mongo.BSON;
+  const transitioned = { authVersion: Long.ONE, accountStatusVersion: Long.ONE, accountStatusChangedAt: later };
+  await model.collection.insertMany([
+    { _id: id(6), role: "user", accountStatus: "suspended", ...transitioned },
+    { _id: id(7), role: "user", accountStatus: null },
+    { _id: id(8), role: "user", accountStatus: new BSONSymbol("active") },
+    { _id: id(9), role: "user", authVersion: "0" },
+    { _id: id(10), role: "user", authVersion: Decimal128.fromString("0") },
+    { _id: id(11), role: "user", accountStatus: "suspended" },
+    { _id: id(12), role: "user", accountStatus: "active", ...transitioned },
+    { _id: id(13), role: "user", ...transitioned },
+    { _id: id(14), role: "user", authVersion: 1.5 },
+    { _id: id(15), role: "user", authVersion: Infinity },
+    { _id: id(16), role: "user", authVersion: NaN },
+  ]);
+  const statuses = new Map((await list()).users.map((row) => [row.id, row.accountStatus]));
+  assert.deepEqual(ids(await list("accountStatus=suspended")), hex([6]));
+  for (const value of [7, 8, 9, 10, 11, 13, 14, 15, 16]) assert.equal(statuses.get(id(value).toHexString()), "unknown");
+  const filtered = "accountStatus=active&role=user&sortBy=createdAt&sortOrder=desc&limit=2";
+  assert.deepEqual(ids(await list(filtered)), hex([4, 1]));
+  const tail = await list(`${filtered}&page=2`);
+  assert.deepEqual(ids(tail), hex([3, 12]));
+  assert.deepEqual(tail.pagination, { page: 2, limit: 2, totalRecords: 4, totalPages: 2 });
 });

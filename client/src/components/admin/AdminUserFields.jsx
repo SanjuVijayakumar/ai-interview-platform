@@ -6,6 +6,13 @@ export function AdminUserRoleBadge({ role }) {
   return <span className={`inline-block whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold ${color}`}>{label}</span>;
 }
 
+export function AdminAccountStatusBadge({ status }) {
+  const label = status === "active" ? "Active" : status === "suspended" ? "Suspended" : "Unavailable";
+  const color = status === "active" ? "theme-success-surface theme-text-success"
+    : status === "suspended" ? "theme-error-surface theme-text-error" : "theme-raised-surface theme-text-secondary";
+  return <span className={`inline-block whitespace-nowrap rounded-full px-3 py-1 text-xs font-semibold ${color}`}>{label}</span>;
+}
+
 export function AdminUserAvatar({ name, large = false }) {
   const initials = name?.trim().split(/\s+/).slice(0, 2)
     .map((word) => Array.from(word)[0]).join("").toUpperCase() ?? "?";

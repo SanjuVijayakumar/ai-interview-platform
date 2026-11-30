@@ -1,5 +1,6 @@
 import bcrypt from "bcrypt";
 import User from "../models/User.js";
+import { INITIAL_ACCOUNT_STATE } from "../utils/accountState.js";
 
 export const UNCERTAIN_CREATION_MESSAGE =
   "Administrator creation could not be confirmed. The account may have been created. Verify the account in the intended database before attempting provisioning again.";
@@ -99,6 +100,7 @@ export async function provisionAdministrator(input = {}, dependencies = {}) {
       email: validated.email,
       password: passwordHash,
       role: "admin",
+      ...INITIAL_ACCOUNT_STATE,
     });
     lifecycle.accountCreation = "confirmed_success";
   } catch (error) {

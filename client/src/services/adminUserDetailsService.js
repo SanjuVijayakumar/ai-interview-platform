@@ -3,7 +3,8 @@ import { AuthenticatedRequestError, authenticatedRequest } from "./authenticated
 const USERS_URL = "http://localhost:5000/api/admin/users";
 const DETAIL_OPTIONS = new Set(["capability", "signal"]);
 const HISTORY_OPTIONS = new Set([...DETAIL_OPTIONS, "page", "limit"]);
-const USER_FIELDS = ["id", "name", "email", "role", "createdAt", "skills", "experience", "targetRole"];
+const USER_FIELDS = ["id", "name", "email", "role", "createdAt", "skills", "experience", "targetRole",
+  "accountStatus", "accountStatusVersion", "accountStatusChangedAt"];
 const INTERVIEW_COUNTS = ["total", "completed", "pending"];
 const ATTEMPT_COUNTS = ["total", "completed", "inProgress", "unknownStatus"];
 const EVALUATION_STATUSES = ["not-requested", "pending", "completed", "failed", "unknown"];
@@ -33,8 +34,18 @@ function hasCounts(value, keys) {
   return hasFields(value, keys) && keys.every((key) => isCount(value[key]));
 }
 
+function validAccountState(user) {
+  const { accountStatus, accountStatusVersion, accountStatusChangedAt } = user;
+  if (accountStatus === "unknown") return accountStatusVersion === null && accountStatusChangedAt === null;
+  return ["active", "suspended"].includes(accountStatus) && isCount(accountStatusVersion) &&
+    (accountStatusVersion === 0
+      ? accountStatus === "active" && accountStatusChangedAt === null
+      : accountStatusChangedAt !== null && isNullableTimestamp(accountStatusChangedAt));
+}
+
 function isProfile(user, userId) {
   return hasFields(user, USER_FIELDS) && user.id === userId.toLowerCase() &&
+    validAccountState(user) &&
     isNullableText(user.name) &&
     (user.email === null || (typeof user.email === "string" && /^[^\s@]+@[^\s@]+$/.test(user.email))) &&
     (user.role === null || user.role === "admin" || user.role === "user") &&
@@ -56,7 +67,8 @@ function validEvaluations(evaluations, completedAttempts) {
 }
 
 function validDetails(data, userId) {
-  if (!hasFields(data, ["user", "interviews", "attempts", "evaluations"])) return false;
+  if (!hasFields(data, ["user", "interviews", "attempts", "evaluations", "accountManagementAvailable"]) ||
+      typeof data.accountManagementAvailable !== "boolean") return false;
   const { user, interviews, attempts, evaluations } = data;
   return isProfile(user, userId) &&
     hasCounts(interviews, INTERVIEW_COUNTS) && interviews.completed + interviews.pending === interviews.total &&

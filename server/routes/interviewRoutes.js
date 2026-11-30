@@ -1,7 +1,7 @@
 import express from "express";
 import mongoose from "mongoose";
 import Interview from "../models/Interview.js";
-import authMiddleware from "../middleware/authMiddleware.js";
+import authMiddleware, { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
 import { getInterviewPracticeStatuses } from "../utils/interviewPracticeStatus.js";
 
 const router = express.Router();
@@ -19,6 +19,7 @@ router.post("/", authMiddleware, async (req, res) => {
       });
     }
 
+    await recheckAuthorization(req);
     const interview = await Interview.create({
       user,
       title,
@@ -32,6 +33,7 @@ router.post("/", authMiddleware, async (req, res) => {
       interview,
     });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     res.status(500).json({
       success: false,
       message: error.message,
@@ -106,6 +108,7 @@ router.patch("/:id", authMiddleware, async (req, res) => {
     }
 
     // 4. Update only an interview owned by the authenticated user
+    await recheckAuthorization(req);
     const interview = await Interview.findOneAndUpdate(
       {
         _id: id,
@@ -133,6 +136,7 @@ router.patch("/:id", authMiddleware, async (req, res) => {
       interview,
     });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     return res.status(500).json({
       success: false,
       message: "Failed to update interview",
@@ -154,6 +158,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     }
 
     // 2. Delete only an interview owned by the authenticated user
+    await recheckAuthorization(req);
     const interview = await Interview.findOneAndDelete({
       _id: id,
       user: req.user.userId,
@@ -174,6 +179,7 @@ router.delete("/:id", authMiddleware, async (req, res) => {
       interview,
     });
   } catch (error) {
+    if (sendAuthorizationError(res, error)) return;
     return res.status(500).json({
       success: false,
       message: "Failed to delete interview",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import express from "express";
-import jwt from "jsonwebtoken";
+import { signTestToken } from "./fixtures/authToken.js";
 import mongoose from "mongoose";
 import { createServer } from "node:http";
 import authMiddleware from "../middleware/authMiddleware.js";
@@ -54,7 +54,7 @@ function validUserId() {
 }
 
 function createToken(payload, options) {
-  return jwt.sign(payload, TEST_SECRET, options);
+  return signTestToken(TEST_SECRET, payload, options);
 }
 
 async function createProtectedApi(t, lookupUser) {
@@ -220,10 +220,10 @@ test("invalid and expired JWTs return 401 without reaching the handler", async (
     role: "admin",
   }));
   const invalid = await api.request({
-    token: jwt.sign({ userId }, "different-isolated-secret"),
+    token: signTestToken("different-isolated-secret", { userId }),
   });
   const expired = await api.request({
-    token: createToken({ userId }, { expiresIn: -1 }),
+    token: createToken({ userId }, { expired: true }),
   });
 
   assert.equal(invalid.status, 401);

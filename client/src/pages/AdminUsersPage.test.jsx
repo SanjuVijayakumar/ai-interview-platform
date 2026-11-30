@@ -7,8 +7,9 @@ const api = "http://localhost:5000/api";
 const token = "synthetic-users-admin";
 const nextToken = "synthetic-replacement-admin";
 const admin = { id: "a".repeat(24), name: "Admin One", email: "admin@example.test", role: "admin" };
-const row = { id: "c".repeat(24), name: "Ada Lovelace", email: "ada@example.test", role: "user", createdAt: "2026-01-02T00:00:00.000Z" };
-const legacy = { id: null, name: null, email: null, role: null, createdAt: null };
+const row = { id: "c".repeat(24), name: "Ada Lovelace", email: "ada@example.test", role: "user",
+  createdAt: "2026-01-02T00:00:00.000Z", accountStatus: "active" };
+const legacy = { id: null, name: null, email: null, role: null, createdAt: null, accountStatus: "unknown" };
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
 const query = ({ params }) => Object.fromEntries(params);
@@ -74,12 +75,13 @@ it("loads the default query once in Strict Mode and renders legacy rows safely",
   render(<StrictMode><App /></StrictMode>);
   expect(await screen.findByText("Loading users")).toBeInTheDocument();
   expect(button("Refresh")).toBeDisabled();
-  expect(requests).toHaveLength(1);
+  await waitFor(() => expect(requests).toHaveLength(1));
   expect(query(requests[0])).toEqual({ page: "1", limit: "25", sortBy: "createdAt", sortOrder: "desc" });
   expect(requests[0].bearer).toBe(`Bearer ${token}`);
   await act(async () => pending.resolve(listing(requests[0], [
     row, legacy, { ...row, id: "d".repeat(24), name: "Admin Two", email: "admin-two@example.test", role: "admin" },
   ])));
+  expect(requests).toHaveLength(1);
   const table = within(screen.getByRole("table"));
   expect(table.getByRole("rowheader", { name: row.name })).toBeVisible();
   expect(table.getByText("AL")).toBeVisible();
@@ -100,6 +102,8 @@ it.each(["valid", "malformed", "replacement"])("restores listing state only for 
   render(<App />);
   await screen.findByText(row.email);
   change("Role", "user");
+  await screen.findByText(row.email);
+  change("Account Status", "active");
   await screen.findByText(row.email);
   change("Rows per page", "10");
   await screen.findByText(row.email);
@@ -142,13 +146,29 @@ it.each(["valid", "malformed", "replacement"])("restores listing state only for 
   fireEvent.click(screen.getByRole("link", { name: "Back to Users" }));
   await screen.findByText(row.email);
   const expected = mode === "valid"
-    ? { page: "2", limit: "10", search: row.email, role: "user", sortBy: "email", sortOrder: "asc" }
+    ? { page: "2", limit: "10", search: row.email, role: "user", accountStatus: "active", sortBy: "email", sortOrder: "asc" }
     : { page: "1", limit: "25", sortBy: "createdAt", sortOrder: "desc" };
   expect(query(requests.at(-1))).toEqual(expected);
   expect(screen.getByRole("searchbox")).toHaveValue(expected.search ?? "");
   expect(screen.getByLabelText("Role", { exact: true })).toHaveValue(expected.role ?? "");
+  expect(screen.getByLabelText("Account Status", { exact: true })).toHaveValue(expected.accountStatus ?? "");
   expect(screen.getByLabelText("Rows per page")).toHaveValue(expected.limit);
   expect(window.location.href).not.toContain(row.email);
+});
+
+it("resets pagination on a status filter change and restores all rows when cleared", async () => {
+  respond = (request) => listing(request, request.params.get("accountStatus") === "suspended"
+    ? [{ ...row, accountStatus: "suspended" }] : [row]);
+  render(<App />);
+  expect(await within(await screen.findByRole("table")).findByText("Active")).toBeVisible();
+  fireEvent.click(button("Next"));
+  await waitFor(() => expect(query(requests.at(-1)).page).toBe("2"));
+  change("Account Status", "suspended");
+  await waitFor(() => expect(query(requests.at(-1))).toMatchObject({ page: "1", accountStatus: "suspended" }));
+  expect(await within(screen.getByRole("table")).findByText("Suspended")).toBeVisible();
+  fireEvent.click(button("Clear Filters"));
+  expect(await within(screen.getByRole("table")).findByText("Active")).toBeVisible();
+  expect(query(requests.at(-1))).not.toHaveProperty("accountStatus");
 });
 
 it("debounces literal search, hides obsolete rows, resets the page, and clears filters", async () => {

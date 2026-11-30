@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import express from "express";
-import jwt from "jsonwebtoken";
+import { signTestToken } from "./fixtures/authToken.js";
 import mongoose from "mongoose";
 import { createServer } from "node:http";
 import Interview from "../models/Interview.js";
@@ -19,7 +19,7 @@ const ADMIN_ACCESS_DENIED = {
 };
 
 function createToken(userId, role, options) {
-  return jwt.sign({ userId, role }, TEST_SECRET, options);
+  return signTestToken(TEST_SECRET, { userId, role }, options);
 }
 
 async function createAdminApi(t, lookupUser = () => null, queryParser) {
@@ -145,7 +145,7 @@ test("user listing uses the current database role and is never cached", async (t
   for (const [token, status] of [
     [undefined, 401],
     ["invalid", 401],
-    [createToken(userId, "admin", { expiresIn: -1 }), 401],
+    [createToken(userId, "admin", { expired: true }), 401],
     [createToken(validUserId(), "admin"), 401],
     [createToken(userId, "user"), 403],
     [createToken(userId, "admin"), 403],
@@ -167,7 +167,7 @@ test("user listing uses the current database role and is never cached", async (t
     data: {
       users: [{
         id: userId, name: "Private Name", email: "private@example.test",
-        role: "admin", createdAt: "2026-01-02T03:04:05.000Z",
+        role: "admin", createdAt: "2026-01-02T03:04:05.000Z", accountStatus: "active",
       }],
       pagination: { page: 1, limit: 25, totalRecords: 1, totalPages: 1 },
     },
@@ -221,10 +221,10 @@ test("invalid and expired authentication tokens return 401", async (t) => {
   const userId = validUserId();
   const api = await createAdminApi(t, (id) => databaseUser(id, "admin"));
   const invalid = await api.request({
-    token: jwt.sign({ userId }, "different-isolated-secret"),
+    token: signTestToken("different-isolated-secret", { userId }),
   });
   const expired = await api.request({
-    token: createToken(userId, "admin", { expiresIn: -1 }),
+    token: createToken(userId, "admin", { expired: true }),
   });
 
   assert.equal(invalid.status, 401);
@@ -390,7 +390,7 @@ test("admin stats are served only for a verified administrator and are never cac
   for (const [token, status] of [
     [undefined, 401],
     ["malformed", 401],
-    [createToken(userId, "admin", { expiresIn: -1 }), 401],
+    [createToken(userId, "admin", { expired: true }), 401],
     [createToken(deletedId, "admin"), 401],
     [createToken(userId, "user"), 403],
     [createToken(userId, "admin"), 403],
@@ -495,7 +495,9 @@ test("both user details routes return exact successful envelopes and generic dat
   for (const [suffix, data, message] of [
     ["", {
       user: { id: target, name: "Private Name", email: "private@example.test", role: "user", createdAt: null,
-        skills: ["private skill"], experience: null, targetRole: null },
+        skills: ["private skill"], experience: null, targetRole: null,
+        accountStatus: "active", accountStatusVersion: 0, accountStatusChangedAt: null },
+      accountManagementAvailable: false,
       interviews: { total: 0, completed: 0, pending: 0 },
       attempts: { total: 0, completed: 0, inProgress: 0, unknownStatus: 0 },
       evaluations: { status: { "not-requested": 0, pending: 0, completed: 0, failed: 0, unknown: 0 },
@@ -518,5 +520,30 @@ test("both user details routes return exact successful envelopes and generic dat
       assert.equal(response.headers.get("cache-control"), "no-store");
       assert.deepEqual(response.body, { success: false, message });
     }
+  }
+});
+
+test("account management availability comes from the shared release gate", async (t) => {
+  const actor = validUserId();
+  const target = validUserId();
+  const api = await createAdminApi(t, (id) => databaseUser(id, id === actor ? "admin" : "user"));
+  t.mock.method(InterviewResult, "aggregate", () => ({ option() { return this; }, async exec() { return []; } }));
+  const original = { NODE_ENV: process.env.NODE_ENV, ACCOUNT_STATUS_MUTATIONS_ENABLED: process.env.ACCOUNT_STATUS_MUTATIONS_ENABLED };
+  t.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  for (const [environment, flag, enabled] of [
+    ["production", undefined, false], ["production", "TRUE", false],
+    ["development", "true", false], ["production", "true", true],
+  ]) {
+    process.env.NODE_ENV = environment;
+    if (flag === undefined) delete process.env.ACCOUNT_STATUS_MUTATIONS_ENABLED;
+    else process.env.ACCOUNT_STATUS_MUTATIONS_ENABLED = flag;
+    const res = await api.request({ path: `${USERS_PATH}/${target}`, token: createToken(actor, "admin") });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.accountManagementAvailable, enabled);
   }
 });

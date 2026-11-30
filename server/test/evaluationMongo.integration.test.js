@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import express from "express";
 import bcrypt from "bcrypt";
-import jwt from "jsonwebtoken";
+import { signTestToken } from "./fixtures/authToken.js";
 import mongoose from "mongoose";
 import { createServer } from "node:http";
 import mockSessionRoutes from "../routes/mockSessionRoutes.js";
@@ -66,7 +66,7 @@ test("MongoDB evaluation claims enforce BSON dates, ownership, eligibility, and 
     return id;
   }
   async function post(id, { user = owner, retry = false } = {}) {
-    const token = jwt.sign({ userId: String(user), role: "user" }, secret);
+    const token = signTestToken(secret, { userId: String(user), role: "user" });
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/mock-sessions/${id}/evaluation`, {
       method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ retry }),
@@ -74,7 +74,7 @@ test("MongoDB evaluation claims enforce BSON dates, ownership, eligibility, and 
     return { status: response.status, body: await response.json() };
   }
   async function get(path) {
-    const token = jwt.sign({ userId: String(owner), role: "user" }, secret);
+    const token = signTestToken(secret, { userId: String(owner), role: "user" });
     const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
       headers: { Authorization: `Bearer ${token}` },
     });

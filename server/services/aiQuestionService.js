@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { AuthorizationError } from "../middleware/authMiddleware.js";
 import { AIProviderConfigurationError, getAIProvider } from "../config/aiProvider.js";
 import { getLegacyOpenAIService } from "./legacyOpenAIService.js";
 import { logQuestionGenerationOutcome } from "./aiProviders/normalizeProviderError.js";
@@ -121,7 +122,7 @@ const validateQuestions = (value, count) => {
 
 export const generateInterviewQuestions = async (
   { candidate, interview, preferences },
-  { providerFactory = getAIProvider, signal, correlationId: inputCorrelationId } = {}
+  { providerFactory = getAIProvider, signal, authorize, correlationId: inputCorrelationId } = {}
 ) => {
   const correlationId = inputCorrelationId || randomUUID();
   const { count, difficulty, category } = preferences;
@@ -142,6 +143,8 @@ export const generateInterviewQuestions = async (
     let response;
     try {
       provider = await providerFactory();
+      if (authorize) await authorize();
+      signal?.throwIfAborted();
       response = await provider.generate({
         systemInstruction: "You generate high-quality interview practice questions.",
         userPrompt: prompt,
@@ -150,9 +153,11 @@ export const generateInterviewQuestions = async (
         timeoutMs: provider.timeoutMs,
         signal,
         retry503: provider.provider === "gemini",
+        ...(authorize ? { authorizeRetry: authorize } : {}),
         correlationId,
       });
     } catch (error) {
+      if (error instanceof AuthorizationError) throw error;
       httpStatus = error?.diagnostics?.httpStatus ?? error?.httpStatus ?? error?.status;
       const mapped = mapProviderError(error);
       if (httpStatus && !mapped.httpStatus) mapped.httpStatus = httpStatus;
@@ -185,7 +190,7 @@ export const generateInterviewQuestions = async (
     errorCategory = ["configuration", "rate_limited", "quota_exhausted", "provider_unavailable", "timeout", "refused", "incomplete_output", "invalid_output", "caller_cancelled"].includes(error?.code)
       ? error.code
       : "provider_unavailable";
-    if (errorCategory === "caller_cancelled" || signal?.aborted) outcome = "cancelled";
+    if (error instanceof AuthorizationError || errorCategory === "caller_cancelled" || signal?.aborted) outcome = "cancelled";
     throw error;
   } finally {
     logQuestionGenerationOutcome({ correlationId, outcome, errorCategory, httpStatus });

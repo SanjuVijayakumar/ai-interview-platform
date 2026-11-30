@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import express from "express";
-import jwt from "jsonwebtoken";
+import { signTestToken } from "./fixtures/authToken.js";
 import mongoose from "mongoose";
 import { createServer } from "node:http";
 import Interview from "../models/Interview.js";
@@ -84,7 +84,7 @@ async function withApi(t, { interviews = [], sessions = [] } = {}) {
 
   const request = async ({ userId, token, query = "" } = {}) => {
     const authorization = token || (userId
-      ? `Bearer ${jwt.sign({ userId: String(userId), role: "user" }, testSecret)}`
+      ? `Bearer ${signTestToken(testSecret, { userId: String(userId), role: "user" })}`
       : undefined);
     const response = await fetch(`http://127.0.0.1:${server.address().port}${statsPath}${query}`, {
       headers: authorization ? { Authorization: authorization } : {},

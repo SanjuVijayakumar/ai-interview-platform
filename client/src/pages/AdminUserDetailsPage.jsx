@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useOutletContext, useParams } from "react-router-dom";
-import { AdminDate, AdminUserAvatar, AdminUserRoleBadge } from "../components/admin/AdminUserFields.jsx";
+import { AdminAccountStatusBadge, AdminDate, AdminUserAvatar, AdminUserRoleBadge } from "../components/admin/AdminUserFields.jsx";
+import AdminAccountManagement from "../components/admin/AdminAccountManagement.jsx";
+import { useAuth } from "../contexts/AuthContext.jsx";
 import { getAdminUserDetails, getAdminUserInterviews } from "../services/adminUserDetailsService.js";
 import { ADMIN_USERS_PATH, isAdminUserId, maxAdminPage, PAGE_SIZES, validateUsersReturnState } from "./adminUserNavigation.js";
 
@@ -22,14 +24,15 @@ function useUserSection(read, capability, onMissing) {
   const pending = useRef(null);
   const committedLoad = useRef(null);
 
-  const load = useCallback(async () => {
-    if (pending.current || !capability.isCurrent()) return;
+  const load = useCallback(async ({ replace = false } = {}) => {
+    if ((!replace && pending.current) || !capability.isCurrent()) return;
+    if (replace) pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
     const canPublish = () => pending.current === controller && !controller.signal.aborted && capability.isCurrent();
 
     setResult((previous) => ({
-      read, loading: true, error: false, data: previous?.read === read ? previous.data : null,
+      read, loading: true, error: false, data: !replace && previous?.read === read ? previous.data : null,
     }));
     try {
       const data = await read(controller.signal);
@@ -111,6 +114,9 @@ function AccountProfile({ user }) {
           <Field label="Email">{user.email ?? "Email unavailable"}</Field>
           <Field label="Role"><AdminUserRoleBadge role={user.role} /></Field>
           <Field label="Registration date"><AdminDate value={user.createdAt} /></Field>
+          <Field label="Account status"><AdminAccountStatusBadge status={user.accountStatus} /></Field>
+          <Field label="Last account status change">{user.accountStatus === "unknown" ? "Unavailable"
+            : user.accountStatusChangedAt ? <AdminDate value={user.accountStatusChangedAt} /> : "No status change recorded"}</Field>
         </dl>
       </section>
       <section aria-labelledby="professional-profile" className={`${card} p-5`}>
@@ -185,12 +191,17 @@ function AccountStatistics({ interviews, attempts, evaluations }) {
 }
 
 function UserOverview({ userId, capability, onMissing }) {
+  const { administrator } = useAuth();
   const read = useCallback((signal) => getAdminUserDetails(userId, { capability, signal }), [userId, capability]);
   const request = useUserSection(read, capability, onMissing);
+  const refresh = () => request.load({ replace: true });
   return (
     <section aria-labelledby="account-overview" className="space-y-4">
       <SectionHeader id="account-overview" title="Account Overview" {...request} />
       <RequestStatus label="account overview" {...request} />
+      <AdminAccountManagement user={request.data?.user} available={request.data?.accountManagementAvailable}
+        fresh={!request.loading && !request.error} actorId={administrator.identity?.userId.toLowerCase()}
+        capability={capability} refresh={refresh} />
       {request.data && (
         <>
           <AccountProfile user={request.data.user} />
@@ -310,7 +321,7 @@ function UserDetails({ userId, capability }) {
 export default function AdminUserDetailsPage() {
   const { capability, listingScope } = useOutletContext();
   const { userId } = useParams();
-  const { state } = useLocation();
+  const { state, key } = useLocation();
   const validId = isAdminUserId(userId);
   return (
     <div className="min-w-0 space-y-6 theme-text-primary">
@@ -319,7 +330,7 @@ export default function AdminUserDetailsPage() {
         <span aria-hidden="true">←</span> Back to Users
       </Link>
       {validId
-        ? <UserDetails key={userId.toLowerCase()} userId={userId.toLowerCase()} capability={capability} />
+        ? <UserDetails key={`${key}:${userId.toLowerCase()}`} userId={userId.toLowerCase()} capability={capability} />
         : <TargetMessage title="Invalid User ID">Choose a user from User Management.</TargetMessage>}
     </div>
   );
