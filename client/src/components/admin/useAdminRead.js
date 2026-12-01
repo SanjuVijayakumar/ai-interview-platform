@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 const loadingState = { data: null, loading: true, error: false };
 
-export function useAdminRead(read, capability, { enabled = true, onMissing } = {}) {
+export function useAdminRead(read, capability, { enabled = true, onMissing, clearOnMissing = false } = {}) {
   const [result, setResult] = useState(null);
   const pending = useRef(null);
   const committed = useRef(null);
@@ -25,12 +25,13 @@ export function useAdminRead(read, capability, { enabled = true, onMissing } = {
         setResult(null);
         onMissing();
       } else {
-        setResult((previous) => ({ ...previous, loading: false, error: true }));
+        setResult((previous) => ({ ...previous, loading: false, error: true, errorStatus: error?.status,
+          data: clearOnMissing && error?.status === 404 ? null : previous.data }));
       }
     } finally {
       if (pending.current === controller) pending.current = null;
     }
-  }, [read, capability, enabled, onMissing]);
+  }, [read, capability, enabled, onMissing, clearOnMissing]);
 
   useLayoutEffect(() => {
     committed.current = load;

@@ -10,6 +10,7 @@ import { createSessionAnswerSnapshots, sessionPayload } from "../utils/mockSessi
 import { evaluateInterviewSession } from "../services/aiAnswerEvaluationService.js";
 import { sanitizeInterviewResult } from "../utils/interviewResultSerialization.js";
 import { observeRequestAbort } from "../utils/requestAbort.js";
+import { observeWorkflowResponse, startWorkflowTelemetry, workflowErrorCategory } from "../services/aiTelemetry/aiWorkflowTelemetry.js";
 
 const router = express.Router();
 const MAX_ANSWER_LENGTH = 20000;
@@ -103,8 +104,12 @@ router.get("/mock-sessions/:sessionId/evaluation", async (req, res) => {
   }
 });
 
-router.post("/mock-sessions/:sessionId/evaluation", async (req, res) => {
+export const createEvaluateSession = ({ recorder, providerFactory } = {}) => async (req, res) => {
   const request = observeRequestAbort(req, res);
+  let releaseTelemetry;
+  let terminal;
+  let terminalStage = "local_validation";
+  let completionUnconfirmed = false;
   try {
     if (!validId(req.params.sessionId)) return res.status(400).json({ success: false, message: "Invalid session ID" });
     const body = req.body;
@@ -158,13 +163,18 @@ router.post("/mock-sessions/:sessionId/evaluation", async (req, res) => {
       return res.status(409).json({ success: false, ...evaluationStatusPayload(latest) });
     }
 
+    const telemetry = startWorkflowTelemetry(recorder, "answer_evaluation", retry ? "explicit_retry" : "initial_claim");
+    releaseTelemetry = observeWorkflowResponse(res, telemetry, () => terminal ?? {
+      outcome: "failed", terminalStage, errorCategory: "internal_error", persistenceOutcome: "not_attempted",
+    }, { defer: true });
     const claim = claimIdentity(claimed);
     const remainingLease = Math.min(EVALUATION_LEASE_MS, claim.evaluationClaimExpiresAt.getTime() - Date.now());
     const leaseSignal = remainingLease > 0 ? AbortSignal.timeout(remainingLease) : AbortSignal.abort();
     const signal = AbortSignal.any([request.signal, leaseSignal]);
     try {
       const { persistencePayload, clientPayload } = await evaluateInterviewSession(claimed, {
-        signal, authorize: () => recheckAuthorization(req),
+        signal, authorize: () => recheckAuthorization(req), providerFactory, telemetry,
+        onStage: (stage) => { terminalStage = stage; },
       });
       if (!persistencePayload || !clientPayload || !Array.isArray(persistencePayload.answers) || !Array.isArray(clientPayload.answers)) {
         const error = new Error("invalid_output"); error.code = "invalid_output"; throw error;
@@ -177,33 +187,62 @@ router.post("/mock-sessions/:sessionId/evaluation", async (req, res) => {
           score: answer.score, feedback: answer.feedback } : answer.toObject();
       });
       const { answers: _answers, evaluationStatus: _status, evaluationCompletedAt: _completedAt, ...summary } = persistencePayload;
+      terminalStage = "final_authorization";
       await recheckAuthorization(req);
       signal.throwIfAborted();
       const completedAt = new Date();
+      terminalStage = "result_settlement";
+      completionUnconfirmed = true;
       const saved = await InterviewResult.findOneAndUpdate(
         { ...claim, $expr: leaseCondition("$gt") },
         { $set: { ...summary, answers: mergedAnswers, evaluationStatus: "completed", evaluationCompletedAt: completedAt,
           evaluationFailedAt: null, evaluationErrorCode: null }, $unset: { evaluationClaimExpiresAt: "" } },
         { returnDocument: "after", runValidators: true }
       );
+      completionUnconfirmed = false;
       if (!saved) {
         const expired = await failClaim({ ...claim, $expr: leaseCondition("$lte") }, "evaluation_interrupted");
-        if (expired) return res.status(409).json({ success: false, ...evaluationStatusPayload(expired) });
+        if (expired) {
+          terminal = { outcome: "cancelled", terminalStage, cancellationReason: "lease_expired", persistenceOutcome: "failure_confirmed" };
+          return res.status(409).json({ success: false, ...evaluationStatusPayload(expired) });
+        }
+        terminal = { outcome: "failed", terminalStage, errorCategory: "lost_claim", persistenceOutcome: "claim_lost" };
         const latest = await InterviewResult.findOne({ _id: claimed._id, user: req.user.userId });
         return res.status(latest?.evaluationStatus === "completed" ? 200 : 409).json({ success: Boolean(latest), ...evaluationStatusPayload(latest || {}, true) });
       }
+      terminal = { outcome: "succeeded", terminalStage, persistenceOutcome: "completion_confirmed" };
       return res.status(200).json({ success: true, ...evaluationStatusPayload(saved, true) });
     } catch (error) {
       const unauthorized = error instanceof AuthorizationError;
       const interrupted = unauthorized || signal.aborted;
       const code = interrupted ? "evaluation_interrupted"
         : typeof error?.code === "string" && /^[a-z_]{1,64}$/.test(error.code) ? error.code : "evaluation_failed";
+      const cancellationReason = unauthorized ? "authorization_lost" : signal.aborted
+        ? (leaseSignal.aborted && signal.reason === leaseSignal.reason ? "lease_expired" : "caller_disconnected")
+        : null;
+      const writeUnconfirmed = { outcome: "failed", terminalStage: "result_settlement",
+        errorCategory: "persistence_failure", persistenceOutcome: "write_unconfirmed" };
       let failed;
       try {
         failed = await failClaim(claim, code);
       } catch (settlementError) {
+        terminal ??= writeUnconfirmed;
         if (!interrupted) throw settlementError;
         console.error("Interrupted evaluation claim could not be settled.");
+      }
+      if (!terminal) {
+        if (!failed) {
+          terminal = completionUnconfirmed ? writeUnconfirmed
+            : { outcome: "failed", terminalStage: "result_settlement", errorCategory: "lost_claim", persistenceOutcome: "claim_lost" };
+        } else if (terminalStage === "result_settlement") {
+          terminal = { ...writeUnconfirmed, persistenceOutcome: "failure_confirmed" };
+        } else if (cancellationReason) {
+          terminal = { outcome: "cancelled", terminalStage, cancellationReason, persistenceOutcome: "failure_confirmed" };
+        } else {
+          const errorCategory = ["local_validation", "output_validation"].includes(terminalStage)
+            ? "local_validation" : workflowErrorCategory(error?.code);
+          terminal = { outcome: "failed", terminalStage, errorCategory, persistenceOutcome: "failure_confirmed" };
+        }
       }
       if (unauthorized || request.signal.aborted) throw error;
       if (!failed) {
@@ -217,8 +256,11 @@ router.post("/mock-sessions/:sessionId/evaluation", async (req, res) => {
     return res.status(500).json({ success: false, message: "Failed to start evaluation" });
   } finally {
     request.dispose();
+    releaseTelemetry?.();
   }
-});
+};
+
+router.post("/mock-sessions/:sessionId/evaluation", createEvaluateSession());
 
 // Mounted at /api. Place the static in-progress path before any broader interview paths.
 router.get("/interviews/:interviewId/sessions/in-progress", async (req, res) => {

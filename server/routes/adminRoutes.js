@@ -4,6 +4,7 @@ import {
   listAdminQuestions, getAdminQuestion,
   listAdminEvaluations, getAdminEvaluation,
   listAdminInterviews, getAdminInterview, listAdminInterviewQuestions, listAdminInterviewAttempts,
+  getAdminAIMonitoringSummary, listAdminAIMonitoringOperations, getAdminAIMonitoringOperation,
 } from "../controllers/adminController.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 import requireAdmin from "../middleware/requireAdmin.js";
@@ -12,7 +13,7 @@ import { accountStatusResponsePolicy, registerAccountStatusRoutes } from "./acco
 const router = express.Router();
 
 router.use(accountStatusResponsePolicy);
-router.use(["/dashboard/stats", "/users", "/interviews", "/questions", "/evaluations"], (_req, res, next) => {
+router.use(["/dashboard/stats", "/users", "/interviews", "/questions", "/evaluations", "/ai-monitoring"], (_req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 });
@@ -31,7 +32,14 @@ router.get("/questions", listAdminQuestions);
 router.get("/questions/:questionId", getAdminQuestion);
 router.get("/evaluations", listAdminEvaluations);
 router.get("/evaluations/:resultId", getAdminEvaluation);
+router.get("/ai-monitoring/summary", getAdminAIMonitoringSummary);
+router.get("/ai-monitoring/operations", listAdminAIMonitoringOperations);
+router.get("/ai-monitoring/operations/:operationId", getAdminAIMonitoringOperation);
 registerAccountStatusRoutes(router);
+router.use("/ai-monitoring", (error, _req, res, next) => {
+  if (!(error instanceof URIError) || error.status !== 400) return next(error);
+  return res.status(400).json({ success: false, message: "Invalid administrator AI monitoring request." });
+});
 router.use("/evaluations", (error, _req, res, next) => {
   if (!(error instanceof URIError) || error.status !== 400) return next(error);
   return res.status(400).json({ success: false, message: "Invalid administrator evaluation request." });

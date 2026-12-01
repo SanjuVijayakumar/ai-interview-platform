@@ -1,3 +1,4 @@
+import { finishSDKCancellation, finishSDKFailure, inspectObservedResponse, observeSDKStatus } from "../aiTelemetry/aiProviderTelemetry.js";
 import { AIProviderError, callerCancelledError as baseCallerCancelledError, invalidProviderOutput, logProviderFailure, normalizeProviderError } from "./normalizeProviderError.js";
 
 function callerCancelledError(options = {}) {
@@ -32,17 +33,20 @@ export async function createAIAdapter({ apiKey, model, timeoutMs, client: inject
   }
 
   return {
-    async generate({ systemInstruction, userPrompt, responseSchema, maxOutputTokens, timeoutMs: requestTimeoutMs, signal, correlationId } = {}) {
+    async generate({ systemInstruction, userPrompt, responseSchema, maxOutputTokens, timeoutMs: requestTimeoutMs, signal, correlationId, telemetry, batchOrdinal } = {}) {
       const requestTimeout = requestTimeoutMs ?? timeoutMs;
       if (signal?.aborted) {
         throw callerCancelledError({ correlationId, attempt: 1, maxAttempts: 1, timeoutMs: requestTimeout, model });
       }
       let response;
+      let finish;
+      let sdkStatus;
       try {
         const requestOptions = {};
         if (requestTimeout) requestOptions.timeout = requestTimeout;
         if (signal) requestOptions.signal = signal;
-        response = await client.responses.create({
+        finish = telemetry?.startInvocation({ batchOrdinal, applicationRetryOrdinal: 0 });
+        const dispatched = client.responses.create({
           model,
           input: [
             { role: "system", content: systemInstruction },
@@ -58,11 +62,15 @@ export async function createAIAdapter({ apiKey, model, timeoutMs, client: inject
           },
           max_output_tokens: maxOutputTokens,
         }, Object.keys(requestOptions).length ? requestOptions : undefined);
+        if (finish) sdkStatus = observeSDKStatus(dispatched);
+        response = await dispatched;
       } catch (error) {
         if (signal?.aborted) {
+          finishSDKCancellation(finish, error, sdkStatus?.());
           throw callerCancelledError({ correlationId, attempt: 1, maxAttempts: 1, timeoutMs: requestTimeout, model });
         }
         const normalized = normalizeProviderError(error, { timeoutMs: requestTimeout, provider: "openai", model });
+        finishSDKFailure(finish, normalized.code, normalized.diagnostics?.httpStatus ?? sdkStatus?.(), false);
         normalized.diagnostics = {
           ...normalized.diagnostics,
           ...(correlationId ? { correlationId } : {}),
@@ -73,7 +81,7 @@ export async function createAIAdapter({ apiKey, model, timeoutMs, client: inject
         logProviderFailure(normalized.diagnostics);
         throw normalized;
       }
-      return inspectResponse(response, model);
+      return inspectObservedResponse(finish, "openai", response, sdkStatus?.(), () => inspectResponse(response, model));
     },
   };
 }

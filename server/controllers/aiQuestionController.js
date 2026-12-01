@@ -1,8 +1,9 @@
 import mongoose from "mongoose";
 import Interview from "../models/Interview.js";
 import User from "../models/User.js";
-import { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
+import { AuthorizationError, recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
 import { observeRequestAbort } from "../utils/requestAbort.js";
+import { observeWorkflowResponse, startWorkflowTelemetry, workflowErrorCategory } from "../services/aiTelemetry/aiWorkflowTelemetry.js";
 import {
   AIQuestionConfigurationError,
   AIQuestionResponseError,
@@ -12,8 +13,11 @@ import {
 const DIFFICULTIES = new Set(["Beginner", "Intermediate", "Advanced"]);
 const ALLOWED_FIELDS = new Set(["count", "difficulty", "category"]);
 
-export const generateQuestions = async (req, res) => {
+export const createGenerateQuestions = ({ recorder, providerFactory } = {}) => async (req, res) => {
   const request = observeRequestAbort(req, res);
+  let telemetry;
+  let terminalStage = "configuration";
+  let terminal;
   try {
     const { interviewId } = req.params;
     if (!mongoose.isValidObjectId(interviewId)) {
@@ -49,6 +53,11 @@ export const generateQuestions = async (req, res) => {
 
     const difficulty = body.difficulty ?? interview.difficulty;
     const category = body.category?.trim() ?? interview.category;
+    telemetry = startWorkflowTelemetry(recorder, "question_generation", "generate");
+    observeWorkflowResponse(res, telemetry, (finished) => {
+      if (terminal && (finished || terminal.outcome !== "succeeded")) return terminal;
+      return { outcome: "cancelled", terminalStage, cancellationReason: finished ? "unknown" : "caller_disconnected" };
+    });
     const questions = await generateInterviewQuestions({
       candidate: {
         skills: Array.isArray(user.skills) ? user.skills : [],
@@ -57,12 +66,27 @@ export const generateQuestions = async (req, res) => {
       },
       interview: { title: interview.title, category: interview.category, difficulty: interview.difficulty },
       preferences: { count: body.count, difficulty, category },
-    }, { signal: request.signal, authorize: () => recheckAuthorization(req) });
+    }, {
+      signal: request.signal, authorize: () => recheckAuthorization(req), providerFactory, telemetry,
+      onStage: (stage) => { terminalStage = stage; },
+    });
 
+    terminalStage = "final_authorization";
     await recheckAuthorization(req);
     if (request.signal.aborted) return;
+    terminalStage = "preview_response";
+    terminal = { outcome: "succeeded", terminalStage };
     return res.status(200).json({ success: true, interviewId: interview._id.toString(), questions });
   } catch (error) {
+    if (telemetry) {
+      if (error instanceof AuthorizationError || request.signal.aborted || error?.code === "caller_cancelled") {
+        terminal = { outcome: "cancelled", terminalStage: error instanceof AuthorizationError ? "final_authorization" : terminalStage,
+          cancellationReason: error instanceof AuthorizationError ? "authorization_lost" : "caller_disconnected" };
+      } else {
+        terminal = { outcome: "failed", terminalStage,
+          errorCategory: terminalStage === "output_validation" ? "local_validation" : workflowErrorCategory(error?.code) };
+      }
+    }
     if (request.signal.aborted || sendAuthorizationError(res, error)) return;
     if (error instanceof AIQuestionConfigurationError) {
       return res.status(503).json({ success: false, message: error.message });
@@ -84,3 +108,5 @@ export const generateQuestions = async (req, res) => {
     request.dispose();
   }
 };
+
+export const generateQuestions = createGenerateQuestions();

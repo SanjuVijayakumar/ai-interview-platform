@@ -1,3 +1,4 @@
+import { finishSDKCancellation, finishSDKFailure, inspectObservedResponse } from "../aiTelemetry/aiProviderTelemetry.js";
 import { AIProviderError, callerCancelledError as baseCallerCancelledError, invalidProviderOutput, logProviderFailure, normalizeProviderError } from "./normalizeProviderError.js";
 
 const SAFETY_FINISH_REASONS = new Set(["SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"]);
@@ -74,12 +75,13 @@ export async function createAIAdapter({ apiKey, model, timeoutMs, client: inject
   return {
     async generate({
       systemInstruction, userPrompt, responseSchema, maxOutputTokens, timeoutMs: requestTimeoutMs,
-      signal, retry503 = false, authorizeRetry, correlationId,
+      signal, retry503 = false, authorizeRetry, correlationId, telemetry, batchOrdinal,
     } = {}) {
       const requestTimeout = requestTimeoutMs ?? timeoutMs;
       const deadline = requestTimeout ? Date.now() + requestTimeout : undefined;
       const maxAttempts = retry503 ? 3 : 1;
       let response;
+      let finish;
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         const attemptNumber = attempt + 1;
         if (attempt > 0 && authorizeRetry && !signal?.aborted) await authorizeRetry();
@@ -92,6 +94,7 @@ export async function createAIAdapter({ apiKey, model, timeoutMs, client: inject
           throw timeoutError;
         }
         try {
+          finish = telemetry?.startInvocation({ batchOrdinal, applicationRetryOrdinal: attempt });
           response = await client.models.generateContent({
             model,
             contents: userPrompt,
@@ -111,9 +114,11 @@ export async function createAIAdapter({ apiKey, model, timeoutMs, client: inject
           break;
         } catch (error) {
           if (signal?.aborted) {
+            finishSDKCancellation(finish, error);
             throw callerCancelledError({ correlationId, attempt: attemptNumber, maxAttempts, timeoutMs: requestTimeout, model });
           }
           const normalizedError = normalizeProviderError(error, { timeoutMs: requestTimeout, provider: "gemini", model });
+          finishSDKFailure(finish, normalizedError.code, normalizedError.diagnostics?.httpStatus, false);
           const canRetry = retry503 && attempt < QUESTION_RETRY_DELAYS_MS.length &&
             normalizedError.diagnostics?.httpStatus === 503 && normalizedError.diagnostics?.providerCode === "UNAVAILABLE";
           if (canRetry) {
@@ -152,7 +157,7 @@ export async function createAIAdapter({ apiKey, model, timeoutMs, client: inject
           throw normalizedError;
         }
       }
-      return inspectResponse(response, model);
+      return inspectObservedResponse(finish, "gemini", response, null, () => inspectResponse(response, model));
     },
   };
 }

@@ -621,6 +621,7 @@ describe("administrator workspace", () => {
     const account = request.bearer === nextToken ? nextAdmin : admin;
     if (request.path === "/auth/profile") return identity(account);
     if (request.path === "/admin/me") return administratorIdentity(account);
+    if (request.path === "/admin/ai-monitoring/summary") return json({ success: false }, 503);
     if (request.path === "/admin/users?page=1&limit=25&sortBy=createdAt&sortOrder=desc" && request.method === "GET") {
       return json({ success: true, data: { users: [], pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 } } });
     }
@@ -674,9 +675,10 @@ describe("administrator workspace", () => {
     else if (path === "interviews") expect(await main.findByText("No interviews are available.")).toBeVisible();
     else if (path === "questions") expect(await main.findByText("No questions are available.")).toBeVisible();
     else if (path === "evaluations") expect(await main.findByText("No evaluations are available.")).toBeVisible();
+    else if (path === "ai-monitoring") expect(await main.findByText("Monitoring data is currently unavailable.")).toBeVisible();
     else expect(main.getByText(/pending\.$/)).toBeVisible();
     expect(administratorRequests()).toHaveLength(1);
-    expect(protectedReads()).toHaveLength(["users", "interviews", "questions", "evaluations"].includes(path) ? 1 : 0);
+    expect(protectedReads()).toHaveLength(["users", "interviews", "questions", "evaluations", "ai-monitoring"].includes(path) ? 1 : 0);
   });
 
   it.each([...pages.map(([path]) => `/admin/${path}`), "/admin", "/admin/missing/deep"])(
@@ -760,6 +762,7 @@ describe("administrator workspace", () => {
     respond = (request) => request.path === "/admin/probe" ? json({}, 403) : allowAdmin(request);
     mount("/admin/dashboard");
     await screen.findByRole("heading", { name: "Admin Dashboard" });
+    await waitFor(() => expect(observeAdminCapability).toHaveBeenCalled());
     const [[capability]] = observeAdminCapability.mock.calls;
     expect(capability.isCurrent()).toBe(true);
     await expect(capability.fetch("dashboard/stats")).rejects.toBeDefined();

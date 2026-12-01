@@ -10,6 +10,9 @@ import {
   getAdminInterviewAttempts, getAdminInterviewDetails, getAdminInterviewQuestions, getAdminInterviews,
   parseAdminInterviewChildQuery, parseAdminInterviewsQuery,
 } from "../services/adminInterviewsService.js";
+import {
+  getAIMonitoringDetails, getAIMonitoringHistory, getAIMonitoringSummary, isAIMonitoringId, parseAIMonitoringQuery,
+} from "../services/adminAIMonitoringService.js";
 
 export const getCurrentAdmin = (req, res) => {
   return res.status(200).json({
@@ -130,16 +133,19 @@ export const listUserInterviews = userDetailsEndpoint(
   "Failed to retrieve administrator user interview history.",
 );
 
-function adminReadEndpoint(read, parseQuery, { detail = true, resource = "interview", idParam = resource + "Id" } = {}) {
+function adminReadEndpoint(read, parseQuery, {
+  detail = true, resource = "interview", idParam = resource + "Id",
+  validId = (value) => /^[0-9a-f]{24}$/i.test(value), toId = (value) => new mongoose.Types.ObjectId(value),
+} = {}) {
   return async (req, res) => {
     const targetId = req.params[idParam];
     const queryStart = req.originalUrl.indexOf("?");
     const query = parseQuery(queryStart === -1 ? "" : req.originalUrl.slice(queryStart + 1));
-    if (!query || (detail && !/^[0-9a-f]{24}$/i.test(targetId))) {
+    if (!query || (detail && !validId(targetId))) {
       return res.status(400).json({ success: false, message: "Invalid administrator " + resource + " request." });
     }
     try {
-      const data = detail ? await read(new mongoose.Types.ObjectId(targetId), query) : await read(query);
+      const data = detail ? await read(toId(targetId), query) : await read(query);
       if (!data) return res.status(404).json({ success: false, message: resource[0].toUpperCase() + resource.slice(1) + " not found." });
       return res.status(200).json({ success: true, data });
     } catch (error) {
@@ -163,3 +169,10 @@ export const getAdminQuestion = adminReadEndpoint(getAdminQuestionDetails, (quer
 export const listAdminEvaluations = adminReadEndpoint(getAdminEvaluations, parseAdminEvaluationsQuery, { detail: false, resource: "evaluation" });
 export const getAdminEvaluation = adminReadEndpoint(getAdminEvaluationDetails, (query) => query === "" ? {} : null,
   { resource: "evaluation", idParam: "resultId" });
+
+export const getAdminAIMonitoringSummary = adminReadEndpoint(getAIMonitoringSummary, (query) => parseAIMonitoringQuery(query, "summary"),
+  { detail: false, resource: "AI monitoring" });
+export const listAdminAIMonitoringOperations = adminReadEndpoint(getAIMonitoringHistory, (query) => parseAIMonitoringQuery(query, "history"),
+  { detail: false, resource: "AI monitoring" });
+export const getAdminAIMonitoringOperation = adminReadEndpoint(getAIMonitoringDetails, (query) => parseAIMonitoringQuery(query, "detail"),
+  { resource: "AI monitoring operation", idParam: "operationId", validId: isAIMonitoringId, toId: (value) => value });

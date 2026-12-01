@@ -24,7 +24,7 @@ export function AdminInterviewRequestStatus({ label, data, loading, error, load 
   </div>;
 }
 
-export function AdminInterviewPagination({ label, pageSizeLabel, query, data, onChange }) {
+export function AdminInterviewPagination({ label, pageSizeLabel, query, data, onChange, exactEmptyTotal = false }) {
   const { page, limit } = query;
   const totalPages = data?.pagination.totalPages;
   const maxPage = maxAdminPage(limit);
@@ -39,7 +39,8 @@ export function AdminInterviewPagination({ label, pageSizeLabel, query, data, on
       <button type="button" className={adminButton} disabled={!data || page <= 1}
         onClick={() => onChange({ page: page - 1, limit })}>Previous</button>
       <p aria-live="polite" className="px-2 text-sm theme-text-secondary">
-        {data ? `Page ${page} of ${Math.max(1, totalPages)} · ${formatAdminNumber(data.pagination.totalRecords)} matching records` : `Page ${page}`}
+        {data && exactEmptyTotal && totalPages === 0 ? `Page ${page} · 0 total pages · 0 matching records` :
+          data ? `Page ${page} of ${Math.max(1, totalPages)} · ${formatAdminNumber(data.pagination.totalRecords)} matching records` : `Page ${page}`}
       </p>
       <button type="button" className={adminButton} disabled={!data || page >= totalPages || page >= maxPage}
         onClick={() => onChange({ page: page + 1, limit })}>Next</button>

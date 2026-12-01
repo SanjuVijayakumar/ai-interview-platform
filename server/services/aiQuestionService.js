@@ -122,7 +122,7 @@ const validateQuestions = (value, count) => {
 
 export const generateInterviewQuestions = async (
   { candidate, interview, preferences },
-  { providerFactory = getAIProvider, signal, authorize, correlationId: inputCorrelationId } = {}
+  { providerFactory = getAIProvider, signal, authorize, correlationId: inputCorrelationId, telemetry, onStage } = {}
 ) => {
   const correlationId = inputCorrelationId || randomUUID();
   const { count, difficulty, category } = preferences;
@@ -143,8 +143,11 @@ export const generateInterviewQuestions = async (
     let response;
     try {
       provider = await providerFactory();
+      telemetry?.resolveProvider(provider.provider, provider.model);
+      onStage?.("final_authorization");
       if (authorize) await authorize();
       signal?.throwIfAborted();
+      onStage?.("provider_invocation");
       response = await provider.generate({
         systemInstruction: "You generate high-quality interview practice questions.",
         userPrompt: prompt,
@@ -155,6 +158,7 @@ export const generateInterviewQuestions = async (
         retry503: provider.provider === "gemini",
         ...(authorize ? { authorizeRetry: authorize } : {}),
         correlationId,
+        ...(telemetry ? { telemetry } : {}),
       });
     } catch (error) {
       if (error instanceof AuthorizationError) throw error;
@@ -180,6 +184,7 @@ export const generateInterviewQuestions = async (
     } catch {
       throw new AIQuestionResponseError();
     }
+    onStage?.("output_validation");
     const questions = validateQuestions(parsed, count);
     outcome = "success";
     return questions;

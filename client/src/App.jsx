@@ -6,6 +6,9 @@ import { AuthProvider, useAuth } from "./contexts/AuthContext.jsx";
 import AdminLayout from "./layouts/AdminLayout.jsx";
 import { AuthenticatedDashboardLayout } from "./layouts/DashboardLayout.jsx";
 import AdminDashboardPage from "./pages/AdminDashboardPage.jsx";
+import AdminAIMonitoringPage from "./pages/AdminAIMonitoringPage.jsx";
+import AdminAIMonitoringOperationsPage from "./pages/AdminAIMonitoringOperationsPage.jsx";
+import AdminAIMonitoringOperationDetailsPage from "./pages/AdminAIMonitoringOperationDetailsPage.jsx";
 import AdminUsersPage from "./pages/AdminUsersPage.jsx";
 import AdminUserDetailsPage from "./pages/AdminUserDetailsPage.jsx";
 import AdminInterviewsPage from "./pages/AdminInterviewsPage.jsx";
@@ -178,8 +181,11 @@ function AppRoutes({ healthMessage }) {
         <Route path="questions/:questionId" element={<AdminQuestionDetailsPage />} />
         <Route path="evaluations" element={<AdminEvaluationsPage />} />
         <Route path="evaluations/:resultId" element={<AdminEvaluationDetailsPage />} />
+        <Route path="ai-monitoring" element={<AdminAIMonitoringPage />} />
+        <Route path="ai-monitoring/operations" element={<AdminAIMonitoringOperationsPage />} />
+        <Route path="ai-monitoring/operations/:operationId" element={<AdminAIMonitoringOperationDetailsPage />} />
         {adminNavigation.flatMap(({ pages }) => pages)
-          .filter(({ path }) => !["dashboard", "users", "interviews", "questions", "evaluations"].includes(path))
+          .filter(({ path }) => !["dashboard", "users", "interviews", "questions", "evaluations", "ai-monitoring"].includes(path))
           .map(({ path, title }) => (
             <Route key={path} path={path} element={<AdminPlaceholder>{title} functionality is pending.</AdminPlaceholder>} />
           ))}

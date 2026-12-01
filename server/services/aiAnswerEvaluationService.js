@@ -106,7 +106,7 @@ function evaluationTimeoutError({ provider, model, timeoutMs, correlationId }) {
   return new EvaluationError("timeout", "The evaluation request timed out.", diagnostics);
 }
 
-async function evaluateChunk(provider, model, questions, { timeoutMs, deadline, correlationId, signal }) {
+async function evaluateChunk(provider, model, questions, { timeoutMs, deadline, correlationId, signal, telemetry, batchOrdinal, onStage }) {
   if (Date.now() >= deadline) {
     throw evaluationTimeoutError({ provider, model, timeoutMs, correlationId });
   }
@@ -136,6 +136,7 @@ async function evaluateChunk(provider, model, questions, { timeoutMs, deadline, 
       maxOutputTokens: Math.min(12000, 1500 + questions.length * 1000),
       timeoutMs,
       correlationId,
+      ...(telemetry ? { telemetry, batchOrdinal } : {}),
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
@@ -152,6 +153,7 @@ async function evaluateChunk(provider, model, questions, { timeoutMs, deadline, 
   if (typeof response?.text !== "string" || !response.text.trim()) throw new EvaluationError("invalid_output", "The evaluation service returned an invalid response.");
   let parsed;
   try { parsed = JSON.parse(response.text); } catch { throw new EvaluationError("invalid_output", "The evaluation service returned an invalid response."); }
+  onStage?.("output_validation");
   return { evaluations: validateBatch(parsed, questions), model: response.model || model };
 }
 
@@ -224,9 +226,11 @@ export async function evaluateInterviewSession(session, options = {}) {
   let provider = options.provider;
   let model = options.model;
   if (answered.length && !provider) {
+    options.onStage?.("configuration");
     try { provider = await (options.providerFactory || getAIProvider)(); }
     catch (error) { throw providerFailure(error); }
   }
+  if (answered.length) options.telemetry?.resolveProvider(provider?.provider, provider?.model);
   model ||= provider?.model;
   const overallTimeoutMs = Number.isSafeInteger(provider?.timeoutMs) && provider.timeoutMs > 0
     ? provider.timeoutMs
@@ -234,9 +238,11 @@ export async function evaluateInterviewSession(session, options = {}) {
   const deadline = evaluationStartedAt + overallTimeoutMs;
   const validated = [];
   for (let index = 0; index < answered.length; index += MAX_BATCH_QUESTIONS) {
+    options.onStage?.("final_authorization");
     options.signal?.throwIfAborted();
     if (options.authorize) await options.authorize();
     options.signal?.throwIfAborted();
+    options.onStage?.("provider_invocation");
     const remainingTimeoutMs = Math.max(0, deadline - Date.now());
     if (remainingTimeoutMs === 0) {
       throw evaluationTimeoutError({ provider, model, timeoutMs: overallTimeoutMs, correlationId });
@@ -246,11 +252,15 @@ export async function evaluateInterviewSession(session, options = {}) {
       deadline,
       correlationId,
       signal: options.signal,
+      telemetry: options.telemetry,
+      batchOrdinal: index / MAX_BATCH_QUESTIONS + 1,
+      onStage: options.onStage,
     });
     model = batch.model || model;
     validated.push(...batch.evaluations);
   }
   options.signal?.throwIfAborted();
+  options.onStage?.("output_validation");
   if (validated.length !== answered.length || new Set(validated.map((item) => item.questionId)).size !== answers.length - answers.filter((item) => item.isBlank).length ||
       validated.some((item) => !answered.some(({ id }) => id === item.questionId))) fail();
   const byId = new Map(validated.map((item) => [item.questionId, item]));
