@@ -1,9 +1,11 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
-import { generateQuestions } from "../controllers/aiQuestionController.js";
+import { createGenerateQuestions } from "../controllers/aiQuestionController.js";
 
-const router = express.Router();
+export function createAIQuestionRoutes(options) {
+  const router = express.Router();
+  router.post("/:interviewId/generate-questions", authMiddleware, createGenerateQuestions(options));
+  return router;
+}
 
-router.post("/:interviewId/generate-questions", authMiddleware, generateQuestions);
-
-export default router;
+export default createAIQuestionRoutes();

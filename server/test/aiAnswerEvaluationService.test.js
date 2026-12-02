@@ -137,7 +137,9 @@ test("evaluates answers through the selected Groq provider with the existing res
   assert.equal(Object.hasOwn(result.clientPayload.answers[0], "referenceAnswerUsed"), false);
 });
 
-test("passes calibrated scoring instructions, schema, output limit, and timeout to the provider", async () => {
+test("passes calibrated scoring instructions, schema, output limit, and timeout to the provider", async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
   const requests = [];
   const q = answer("provider-arguments");
   const result = await evaluateInterviewSession(session([q]), { provider: fakeProvider((entry) => makeItem({ question: entry.questionId, category: entry.category }), requests) });

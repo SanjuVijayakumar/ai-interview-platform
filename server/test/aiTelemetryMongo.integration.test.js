@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import mongoose from "mongoose";
 import express from "express";
 import { createServer } from "node:http";
+import { createApp } from "../app.js";
+import { createServerShutdown } from "../config/serverShutdown.js";
+import { getAIMonitoringDetails, getAIMonitoringHistory, getAIMonitoringSummary,
+  parseAIMonitoringQuery } from "../services/adminAIMonitoringService.js";
 import AIOperation from "../models/AIOperation.js";
 import Interview from "../models/Interview.js";
 import InterviewResult from "../models/InterviewResult.js";
@@ -19,6 +26,7 @@ import { signTestToken } from "./fixtures/authToken.js";
 import { createAIOperationQueue } from "../services/aiTelemetry/aiTelemetryQueue.js";
 import { createAIOperationRecorder } from "../services/aiTelemetry/aiTelemetryRecorder.js";
 import { createAIOperationRepository, TelemetryWriteError } from "../services/aiTelemetry/aiTelemetryRepository.js";
+import { createTelemetryRecorder } from "../services/aiTelemetry/aiTelemetryRuntime.js";
 import { buildAIOperationMetadata, isAIOperationSnapshot } from "../utils/aiTelemetryMetadata.js";
 
 const testUri = process.env.AI_TELEMETRY_TEST_URI;
@@ -105,6 +113,35 @@ test("real standalone AI telemetry integration", {
     if (commandName === "update" && reply.writeErrors?.some(({ code }) => code === 11000)) duplicateErrors++;
   });
 
+  await t.test("provisioning CLI verifies targets, is read-only by default, and applies idempotently without TTL", async (sub) => {
+    const target = new URL(uri);
+    target.pathname = "/a7_telemetry_test_" + randomUUID().replaceAll("-", "").slice(0, 24);
+    const name = target.pathname.slice(1);
+    const provisioningDb = client.db(name);
+    assert.deepEqual(await provisioningDb.listCollections().toArray(), []);
+    sub.after(() => provisioningDb.dropDatabase());
+    const script = fileURLToPath(new URL("../scripts/provisionAITelemetry.js", import.meta.url));
+    const launch = (database, args = [], env = {}) => promisify(execFile)(process.execPath, [
+      script, "--database", database, ...args,
+    ], { env: { ...process.env, AI_TELEMETRY_TEST_URI: target.href, ...env }, timeout: 20000 });
+    const inspect = async (...args) => JSON.parse((await launch(name, args)).stdout);
+    await assert.rejects(launch("unrelated", ["--apply"]), /outside the PrepX/);
+    await assert.rejects(launch(name, ["--apply"], { AI_TELEMETRY_TEST_URI: uri.href }), /does not match the expected loopback database/);
+    await assert.rejects(launch(name, ["--apply"], { AI_TELEMETRY_TEST_PID: String(pid + 1) }), /identity could not be verified/);
+    assert.deepEqual((await inspect()).planned, ["create_collection", "create_sort_index"]);
+    assert.deepEqual(await provisioningDb.listCollections().toArray(), []);
+    const applied = await inspect("--apply");
+    assert.deepEqual(await provisioningDb.listCollections({}, { nameOnly: true }).map(({ name }) => name).toArray(), ["ai_operations"]);
+    assert.deepEqual(applied.indexes, [{ _id: 1 }, { startedAt: -1, _id: -1 }]);
+    assert.deepEqual(await inspect("--apply"), applied);
+    assert.deepEqual((await inspect()).planned, []);
+    const namespace = provisioningDb.collection("ai_operations");
+    assert.ok((await namespace.indexes()).every((index) => !Object.hasOwn(index, "expireAfterSeconds")));
+    await namespace.createIndex({ startedAt: 1 });
+    await assert.rejects(launch(name, ["--apply"]), /Unexpected or incompatible telemetry indexes/);
+    assert.equal((await namespace.indexes()).length, 3);
+  });
+
   await t.test("disabled and unprovisioned writes issue no update or implicit collection creation", async () => {
     const { start, terminal } = snapshots();
     const disabled = createAIOperationRepository({ connection });
@@ -115,6 +152,15 @@ test("real standalone AI telemetry integration", {
     await recorder.shutdown();
     assert.equal(await write(start), "unprovisioned");
     assert.equal(await write(terminal), "unprovisioned");
+    for (const env of [{}, { AI_TELEMETRY_ENABLED: "false" }, { AI_TELEMETRY_ENABLED: "TRUE" }]) {
+      assert.equal(createTelemetryRecorder({ connection, env }), undefined);
+    }
+    const diagnostics = [];
+    const runtime = createTelemetryRecorder({ connection, env: { AI_TELEMETRY_ENABLED: "true" },
+      emitDiagnostic: (event) => diagnostics.push(event) });
+    runtime.start(generation).finalize(failed);
+    await runtime.shutdown();
+    assert.ok(diagnostics.some(({ reason }) => reason === "unprovisioned"));
     assert.equal(commands.length, 0);
     assert.deepEqual(await db.listCollections().toArray(), []);
     await db.createCollection("ai_operations");
@@ -390,8 +436,8 @@ test("real standalone AI telemetry integration", {
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     sub.after(() => new Promise((resolve) => server.close(resolve)));
     const token = signTestToken(secret, { userId: String(user), role: "user" });
-    async function post(path, body, status) {
-      const response = await fetch("http://127.0.0.1:" + server.address().port + path, {
+    async function post(path, body, status, listener = server) {
+      const response = await fetch("http://127.0.0.1:" + listener.address().port + path, {
         method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
       const result = await response.json();
@@ -493,6 +539,65 @@ test("real standalone AI telemetry integration", {
       assert.equal(JSON.stringify({ admissions, dispatched, terminalInputs, queueSnapshots, rows, diagnostics }).includes(value), false);
     }
     assert.deepEqual((await collection.indexes()).map(({ name }) => name), ["_id_"]);
+
+    await sub.test("runtime opt-in through the application reuses its connection and preserves workflow outcomes", async (t) => {
+      const connection = mongoose.connection;
+      const originalClient = connection.getClient();
+      const originalConnections = mongoose.connections.slice();
+      const runtimeDiagnostics = [];
+      const runtime = createTelemetryRecorder({ connection, env: { AI_TELEMETRY_ENABLED: "true" },
+        emitDiagnostic: (event) => runtimeDiagnostics.push(event) });
+      const disabled = createTelemetryRecorder({ connection, env: {} });
+      const open = async (recorder) => {
+        const listener = createServer(createApp({ recorder, providerFactory }));
+        await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+        return listener;
+      };
+      const enabledServer = await open(runtime);
+      const disabledServer = await open(disabled);
+      const shutdown = createServerShutdown({ server: enabledServer, recorder: runtime, disconnect: async () => {} });
+      t.after(async () => {
+        await shutdown();
+        await new Promise((resolve) => disabledServer.close(resolve));
+      });
+      const generationPath = `/api/interviews/${interview}/generate-questions`;
+      const evaluationPath = (id) => `/api/mock-sessions/${id}/evaluation`;
+      const count = (await records()).length;
+      await post(generationPath, { count: 1 }, 200, disabledServer);
+      await post(evaluationPath(await makeSession({ blank: true })), { retry: false }, 200, disabledServer);
+      assert.equal((await records()).length, count);
+      await post(generationPath, { count: 1 }, 200, enabledServer);
+      await post(evaluationPath(await makeSession({ count: 12 })), { retry: false }, 200, enabledServer);
+      const runtimeIdle = () => waitUntil(() => runtime.state().queued === 0 && runtime.state().active === 0);
+      await runtimeIdle();
+      const recorded = (await records()).filter(({ _id }) => !rows.some((row) => row._id === _id));
+      assert.equal(recorded.length, 2);
+      assert.ok(recorded.every(isAIOperationSnapshot));
+      assert.equal(recorded.find(({ operationType }) => operationType === "question_generation").invocations.length, 1);
+      assert.equal(recorded.find(({ operationType }) => operationType === "answer_evaluation").invocations.length, 2);
+      try {
+        await failpoint("alwaysOn", { appName: businessApp, failCommands: ["update"], errorCode: 2 });
+        await post(generationPath, { count: 1 }, 200, enabledServer);
+        const session = await makeSession();
+        await post(evaluationPath(session), { retry: false }, 200, enabledServer);
+        assert.equal((await InterviewResult.collection.findOne({ _id: session })).evaluationStatus, "completed");
+        await runtimeIdle();
+        assert.equal((await records()).length, count + 2);
+        assert.ok(runtimeDiagnostics.some(({ reason }) => reason === "persistence_failure"));
+      } finally { await failpoint("off"); }
+      for (const privateValue of [marker, token, ...privateIds.map(String)]) {
+        assert.equal(JSON.stringify({ recorded, runtimeDiagnostics }).includes(privateValue), false);
+      }
+      assert.equal(connection.getClient(), originalClient);
+      assert.deepEqual(mongoose.connections, originalConnections);
+      assert.deepEqual((await collection.indexes()).map(({ name }) => name), ["_id_"]);
+      const begin = performance.now();
+      const completed = shutdown();
+      assert.equal(shutdown(), completed);
+      await completed;
+      assert.ok(performance.now() - begin < 1000);
+      assert.equal(enabledServer.listening, false);
+    });
   });
 
   await t.test("unavailable connection and real server selection timeout are bounded", async (sub) => {
@@ -593,5 +698,80 @@ test("real standalone AI telemetry integration", {
       assert.equal(await write(start), "duplicate");
       assert.deepEqual(await collection.findOne({ _id: start._id }), terminal);
     } finally { await failpoint("off"); }
+  });
+
+  await t.test("disposable TTL deletes expired telemetry asynchronously without changing read visibility or live writes", {
+    timeout: 95000,
+  }, async (sub) => {
+    // Use a new database on the standalone already identified by PID, port, and dbpath.
+    const ttlUri = new URL(uri);
+    ttlUri.pathname = "/" + dbName + "_ttl";
+    const ttlDb = client.db(ttlUri.pathname.slice(1));
+    assert.deepEqual(await ttlDb.listCollections().toArray(), []);
+    sub.after(async () => {
+      try { await mongoose.disconnect(); }
+      finally { await ttlDb.dropDatabase(); }
+    });
+    await mongoose.connect(ttlUri.href, { ...driverOptions, autoCreate: false, autoIndex: false });
+    const ttlCollection = await ttlDb.createCollection("ai_operations");
+    const ttlRepository = createAIOperationRepository({ enabled: true, connection: mongoose.connection });
+    const dayMs = 86_400_000;
+    const retentionMs = 90 * dayMs;
+    const detail = (id) => getAIMonitoringDetails(id, parseAIMonitoringQuery("", "detail"));
+    const hiddenWindow = (date) => new URLSearchParams({
+      from: new Date(+date - dayMs).toISOString(),
+      to: new Date(+date + dayMs).toISOString(),
+    }).toString();
+
+    async function record(admittedAt) {
+      let wallTime = admittedAt;
+      const recorder = createAIOperationRecorder({ repository: ttlRepository, wallClock: () => wallTime });
+      try {
+        const operation = recorder.start(generation);
+        await waitUntil(() => recorder.state().queued === 0 && recorder.state().active === 0);
+        const admission = await ttlCollection.findOne({ _id: operation.id });
+        assert.equal(admission.outcome, "open");
+        assert.equal(+admission.expiresAt, +admittedAt + retentionMs);
+        wallTime = new Date(+admittedAt + 10);
+        assert.ok(operation.finalize(failed));
+        await recorder.shutdown();
+        const terminal = await ttlCollection.findOne({ _id: operation.id });
+        assert.equal(terminal.outcome, "failed");
+        assert.deepEqual(terminal.expiresAt, admission.expiresAt);
+        assert.ok(isAIOperationSnapshot(terminal));
+        return terminal;
+      } finally { await recorder.shutdown(); }
+    }
+
+    const old = await record(new Date(Date.now() - 91 * dayMs));
+    const live = await record(new Date());
+    assert.equal((await ttlCollection.indexes()).some((index) => Object.hasOwn(index, "expireAfterSeconds")), false);
+    assert.equal(await detail(old._id), null);
+    assert.equal((await getAIMonitoringHistory(parseAIMonitoringQuery(hiddenWindow(old.startedAt), "history"))).operations.length, 0);
+    assert.equal((await detail(live._id)).operation.id, live._id);
+
+    const name = await ttlCollection.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    const index = (await ttlCollection.indexes()).find((entry) => entry.name === name);
+    assert.deepEqual(index.key, { expiresAt: 1 });
+    assert.equal(index.expireAfterSeconds, 0);
+    const soon = await record(new Date(Date.now() - retentionMs + 2500));
+    assert.equal((await detail(soon._id)).operation.id, soon._id);
+    await delay(Math.max(0, +soon.expiresAt - Date.now()) + 20);
+    assert.equal(await detail(soon._id), null);
+    assert.ok(await ttlCollection.findOne({ _id: soon._id }), "Read-time expiry precedes physical TTL deletion");
+    const observedAt = performance.now();
+    const during = await record(new Date());
+    const idFilter = { _id: { $in: [old._id, soon._id] } };
+    while (await ttlCollection.countDocuments(idFilter)) {
+      assert.ok(performance.now() - observedAt < 85000, "Default TTL monitor did not delete expired telemetry");
+      const summary = await getAIMonitoringSummary(parseAIMonitoringQuery("", "summary"));
+      assert.equal(summary.operations.recorded, 2);
+      await delay(500);
+    }
+    assert.equal(await detail(soon._id), null);
+    assert.equal(await ttlCollection.countDocuments(), 2);
+    assert.deepEqual(await ttlCollection.findOne({ _id: live._id }), live);
+    assert.deepEqual(await ttlCollection.findOne({ _id: during._id }), during);
+    sub.diagnostic("Observed asynchronous TTL deletion after " + Math.round(performance.now() - observedAt) + " ms of polling.");
   });
 });

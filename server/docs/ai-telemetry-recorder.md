@@ -1,6 +1,6 @@
 # AI telemetry recorder
 
-Question generation and answer evaluation accept an explicitly injected recorder at composition. The application mounts handlers without a recorder, so startup and normal workflows create no telemetry queue, connection, collection, indexes or writes.
+Question generation and answer evaluation accept an explicitly injected recorder at composition. The application starts without a recorder by default. Enabled recording reuses the established application MongoDB connection.
 
 ## Workflow boundaries
 
@@ -62,7 +62,9 @@ There is at most one additional queue retry for a recognized retryable or ambigu
 
 `createAIOperationRepository()` is disabled by default. Deliberate activation requires `enabled: true` and an existing connected Mongoose connection. Before each attempt, it validates the complete allowlisted snapshot and validates an offline `AIOperation` document. It then checks that `ai_operations` exists as a collection on the primary. A missing collection returns `unprovisioned` and issues no write. Drop or rename of the namespace during active writes is outside this activation protocol. Quiesce the recorder before such DDL because the existence check and the write are separate commands.
 
-A future activation must explicitly provision the collection, construct the enabled repository and recorder against the approved connection, inject the recorder into the handler factories, and manage recorder shutdown. This batch provides no runtime switch, environment variable, provisioning or retention activation.
+After separate approval and verified provisioning, set `AI_TELEMETRY_ENABLED=true` in the backend deployment configuration and restart the backend. Only the exact value `true` enables the recorder. Unset it or set it to `false`, then restart to disable recording. Deactivation leaves stored records and indexes intact. Existing retention visibility remains independent of recording, and activation creates no indexes or TTL policy. [Provisioning runbook](ai-telemetry-provisioning.md)
+
+On SIGINT or SIGTERM, the backend stops admitting HTTP connections and gives in-flight requests up to four seconds before closing lingering connections. The recorder then uses its existing one-second shutdown budget before the backend disconnects MongoDB. An eight-second watchdog bounds total shutdown if a component remains unsettled. Pending or unconfirmed telemetry can be lost on shutdown. Diagnostics emit only allowlisted stage, reason, event name, and count.
 
 - Start uses `updateOne({ _id }, { $setOnInsert: snapshot }, { upsert: true })`. An existing row of any outcome remains unchanged.
 - Terminal uses an upsert matching `_id`, `schemaVersion`, `operationType`, `trigger`, `startedAt`, `expiresAt`, and `outcome: "open"`. `$setOnInsert` supplies immutable admission fields and `$set` supplies only terminal fields. This can insert a terminal row whose start was dropped. It can replace the lifecycle fields only of the matching open row.

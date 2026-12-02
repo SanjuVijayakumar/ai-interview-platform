@@ -16,7 +16,6 @@ const router = express.Router();
 const MAX_ANSWER_LENGTH = 20000;
 const MAX_EVALUATION_ATTEMPTS = 3;
 const EVALUATION_LEASE_MS = 10 * 60 * 1000;
-router.use(authMiddleware);
 
 function validId(value) {
   return mongoose.isValidObjectId(value);
@@ -260,8 +259,6 @@ export const createEvaluateSession = ({ recorder, providerFactory } = {}) => asy
   }
 };
 
-router.post("/mock-sessions/:sessionId/evaluation", createEvaluateSession());
-
 // Mounted at /api. Place the static in-progress path before any broader interview paths.
 router.get("/interviews/:interviewId/sessions/in-progress", async (req, res) => {
   try {
@@ -437,4 +434,12 @@ router.post("/mock-sessions/:sessionId/complete", async (req, res) => {
   }
 });
 
-export default router;
+export function createMockSessionRoutes(options) {
+  const routes = express.Router();
+  routes.use(authMiddleware);
+  routes.post("/mock-sessions/:sessionId/evaluation", createEvaluateSession(options));
+  routes.use(router);
+  return routes;
+}
+
+export default createMockSessionRoutes();

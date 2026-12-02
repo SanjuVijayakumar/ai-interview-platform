@@ -1,72 +1,36 @@
-import express from "express";
-import cors from "cors";
 import dotenv from "dotenv";
-
+import mongoose from "mongoose";
+import { createApp } from "./app.js";
 import connectDB from "./config/db.js";
-import authRoutes from "./routes/authRoutes.js";
-import interviewRoutes from "./routes/interviewRoutes.js";
-import questionRoutes from "./routes/questionRoutes.js";
-import resultRoutes from "./routes/resultRoutes.js";
-import aiQuestionRoutes from "./routes/aiQuestionRoutes.js";
-import mockSessionRoutes from "./routes/mockSessionRoutes.js";
-import dashboardRoutes from "./routes/dashboardRoutes.js";
-import adminRoutes from "./routes/adminRoutes.js";
-
+import { createServerShutdown } from "./config/serverShutdown.js";
+import { createTelemetryRecorder } from "./services/aiTelemetry/aiTelemetryRuntime.js";
 
 dotenv.config();
 
-const app = express();
-const PORT = process.env.PORT || 5000;
-
-// Middleware
-app.use(cors({ origin: "http://localhost:5173", }));
-// Account-management requests use their own JSON parser after administrator authorization.
-app.use("/api/admin", adminRoutes);
-app.use(express.json());
-
-// Root route
-app.get("/", (req, res) => {
-    res.json({
-    message: "AI Interview Preparation Platform API is running!",
-    });
-});
-
-// Health-check API
-app.get("/api/health", (req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "Backend server is running",
+async function startServer() {
+  await connectDB();
+  const recorder = createTelemetryRecorder({ connection: mongoose.connection });
+  const port = process.env.PORT || 5000;
+  const server = createApp({ recorder }).listen(port, () => {
+    console.log("Server running on http://localhost:" + port);
   });
-});
-
-// Register API routes
-app.use("/api/auth", authRoutes);
-
-app.use("/api/admin", (req, res) => {
-  res.status(404).json({
-    success: false,
-    message: "Admin endpoint not found",
-  });
-});
-
-app.use("/api/interviews", interviewRoutes);
-app.use("/api/interviews", aiQuestionRoutes);
-app.use("/api/questions", questionRoutes);
-app.use("/api/results", resultRoutes);
-app.use("/api", mockSessionRoutes);
-app.use("/api/dashboard", dashboardRoutes);
-
-// Start server after connctng  to MongoDB
-const startServer = async () => {
-  try {
-    await connectDB();
-    app.listen(PORT, () => {
-      console.log(`Server running on http://localhost:${PORT}`);
+  const shutdown = createServerShutdown({ server, recorder, disconnect: () => mongoose.disconnect() });
+  const stop = () => {
+    void shutdown().catch(() => {
+      console.error("Backend shutdown failed.");
+      process.exit(1);
     });
-  } catch (error) {
-    console.error("Server startup failed:", error.message);
-    process.exit(1);
-  }
-};
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  server.once("error", () => {
+    console.error("Backend listener failed to start.");
+    process.exitCode = 1;
+    stop();
+  });
+}
 
-startServer();
+void startServer().catch(() => {
+  console.error("Backend startup failed.");
+  process.exit(1);
+});

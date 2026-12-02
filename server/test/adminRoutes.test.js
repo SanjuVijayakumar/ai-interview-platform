@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import express from "express";
 import { signTestToken } from "./fixtures/authToken.js";
@@ -11,6 +10,7 @@ import Question from "../models/Question.js";
 import User from "../models/User.js";
 import authMiddleware from "../middleware/authMiddleware.js";
 import adminRoutes from "../routes/adminRoutes.js";
+import { createApp } from "../app.js";
 
 const TEST_SECRET = "admin-routes-isolated-test-secret";
 const ADMIN_ACCESS_DENIED = {
@@ -22,7 +22,7 @@ function createToken(userId, role, options) {
   return signTestToken(TEST_SECRET, { userId, role }, options);
 }
 
-async function createAdminApi(t, lookupUser = () => null, queryParser) {
+async function createAdminApi(t, lookupUser = () => null, queryParser, productionApp) {
   const previousSecret = process.env.JWT_SECRET;
   const originalFindById = User.findById;
   const originalConsoleError = console.error;
@@ -43,17 +43,19 @@ async function createAdminApi(t, lookupUser = () => null, queryParser) {
     };
   };
 
-  const app = express();
+  const app = productionApp ?? express();
   if (queryParser) app.set("query parser", queryParser);
-  app.use(express.json());
-  app.use("/api/admin", adminRoutes);
-  app.use("/api/admin", (req, res) => {
-    res.status(404).json({ success: false, message: "Admin endpoint not found" });
-  });
-  app.use("/api", authMiddleware, (req, res) => {
-    broadRouterCalls += 1;
-    res.status(404).json({ success: false, message: "Not found" });
-  });
+  if (!productionApp) {
+    app.use(express.json());
+    app.use("/api/admin", adminRoutes);
+    app.use("/api/admin", (req, res) => {
+      res.status(404).json({ success: false, message: "Admin endpoint not found" });
+    });
+    app.use("/api", authMiddleware, (req, res) => {
+      broadRouterCalls += 1;
+      res.status(404).json({ success: false, message: "Not found" });
+    });
+  }
 
   const server = createServer(app);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -349,18 +351,18 @@ test("unknown admin paths are authorized before the broad API fallback and do no
   assert.deepEqual(api.lookups, [userId]);
 });
 
-test("production server registers the admin router and its fallback before the broad /api router", async () => {
-  const source = await readFile(new URL("../server.js", import.meta.url), "utf8");
-  const adminMount = source.indexOf('app.use("/api/admin", adminRoutes);');
-  const adminFallback = source.indexOf('app.use("/api/admin", (req, res) => {');
-  const mockSessionMount = source.indexOf('app.use("/api", mockSessionRoutes);');
+test("production app handles known and unknown admin routes without reaching the broad /api router", async (t) => {
+  const userId = validUserId();
+  const token = createToken(userId, "admin");
+  const api = await createAdminApi(t, () => databaseUser(userId, "admin"), undefined, createApp());
+  const currentAdmin = await api.request({ token });
+  assert.equal(currentAdmin.status, 200);
+  assert.deepEqual(api.lookups, [userId]);
 
-  assert.ok(source.includes('import adminRoutes from "./routes/adminRoutes.js";'));
-  assert.notEqual(adminMount, -1);
-  assert.notEqual(adminFallback, -1);
-  assert.notEqual(mockSessionMount, -1);
-  assert.ok(adminMount < adminFallback);
-  assert.ok(adminFallback < mockSessionMount);
+  const unknown = await api.request({ token, path: "/api/admin/unknown" });
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(unknown.body, { success: false, message: "Admin endpoint not found" });
+  assert.deepEqual(api.lookups, [userId, userId]);
 });
 
 const STATS_PATH = "/api/admin/dashboard/stats";
