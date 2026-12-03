@@ -1,6 +1,7 @@
 import express from "express";
 import { loginUser, registerUser, updateUserProfile } from "../controllers/authController.js";
 import authMiddleware from "../middleware/authMiddleware.js";
+import { createLoginRateLimit } from "../middleware/loginRateLimit.js";
 import User from "../models/User.js";
 
 const router = express.Router();
@@ -9,7 +10,7 @@ const router = express.Router();
 router.post("/register", registerUser);
 
 // POST /api/auth/login
-router.post("/login", loginUser);
+router.post("/login", createLoginRateLimit(), loginUser);
 
 // GET /api/auth/profile - (protectd route)
 router.get("/profile", authMiddleware, async (req, res) => {

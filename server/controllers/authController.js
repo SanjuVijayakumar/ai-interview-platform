@@ -1,4 +1,5 @@
 import bcrypt from "bcrypt";
+import { normalizeLoginEmail } from "../middleware/loginRateLimit.js";
 import mongoose from "mongoose";
 import User from "../models/User.js";
 import { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
@@ -97,36 +98,31 @@ return res.status(500).json({
 }
 };
 
+// A synthetic cost-12 hash keeps unknown accounts on the same bcrypt path.
+const unknownAccountHash = "$2b$12$IXXxd1escDvo5C0IBygSZeFy.Udxyye2BnQ1lScjQUAia/HsDB7wy";
+
 // Login an existing user
 export const loginUser = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body ?? {};
+    const normalizedEmail = normalizeLoginEmail(email);
 
     // 1. Validate required fields
-    if (!email || !password) {
+    if (!normalizedEmail || typeof password !== "string" || !password) {
       return res.status(400).json({
         success: false,
         message: "Email and password are required",
       });
     }
 
-    // 2. Normalize the email
-    const normalizedEmail = email.trim().toLowerCase();
-
     // Lean keeps BSON field types and preserves the distinction between absent and null.
     const user = await User.findOne({
       email: normalizedEmail,
     }, `_id name email role password ${ACCOUNT_STATE_FIELDS}`, ACCOUNT_AUTH_READ_OPTIONS).lean();
 
-    if (typeof user?.password !== "string") return invalidCredentials(res);
-
-    // 4. Compare the submitted password with the stored hash
-    const isPasswordValid = await bcrypt.compare(
-      password,
-      user.password
-    );
-
-    if (!isPasswordValid) return invalidCredentials(res);
+    const hasPassword = typeof user?.password === "string";
+    const isPasswordValid = await bcrypt.compare(password, hasPassword ? user.password : unknownAccountHash);
+    if (!hasPassword || !isPasswordValid) return invalidCredentials(res);
 
     const state = readAccountState(user);
     if (state?.accountStatus !== "active" || !isSupportedRole(user.role) ||

@@ -100,6 +100,7 @@ it("validates locally, toggles password visibility and submits once in StrictMod
 
 it.each([
   ["credentials", "Invalid email or password."],
+  ["throttling", "Too many sign-in attempts. Wait and try again."],
   ["network", "Could not connect to PrepX."],
   ["malformed", "PrepX returned an invalid login response."],
   ["verification", "We could not verify your session."],
@@ -107,6 +108,7 @@ it.each([
   const transport = vi.fn().mockImplementationOnce(() => {
     if (phase === "network") throw new Error("private transport details");
     if (phase === "credentials") return reply({ message: "private backend details" }, 401);
+    if (phase === "throttling") return reply({ message: "private backend details" }, 429);
     if (phase === "malformed") return reply({ token });
     return accepted();
   }).mockImplementationOnce(() => reply({ message: "private verification details" }, 503));

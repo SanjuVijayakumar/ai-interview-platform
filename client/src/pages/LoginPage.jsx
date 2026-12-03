@@ -10,6 +10,7 @@ gsap.registerPlugin(ScrambleTextPlugin);
 
 const loginErrors = {
   "invalid-credentials": "Invalid email or password.",
+  "rate-limited": "Too many sign-in attempts. Wait and try again.",
   "network-error": "Could not connect to PrepX. Please try again.",
   "malformed-response": "PrepX returned an invalid login response. Please try again.",
   "verification-error": "We could not verify your session. Please try signing in again.",

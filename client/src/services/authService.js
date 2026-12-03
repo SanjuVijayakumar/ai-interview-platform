@@ -99,6 +99,9 @@ export async function exchangeLoginCredentials({ email, password }, { signal } =
   if (response.status === 401) {
     throw new AuthServiceError("invalid-credentials", "Invalid email or password.", 401);
   }
+  if (response.status === 429) {
+    throw new AuthServiceError("rate-limited", "Too many sign-in attempts. Wait and try again.", 429);
+  }
   if (!response.ok) {
     throw new AuthServiceError("http-error", "The login request failed.", response.status);
   }

@@ -77,12 +77,12 @@ describe("exchangeLoginCredentials", () => {
     expect(getAuthToken()).toBeNull();
   });
 
-  it.each([401, 500, 201])("uses safe structured errors for HTTP %s", async (status) => {
+  it.each([401, 429, 500, 201])("uses safe structured errors for HTTP %s", async (status) => {
     const json = vi.fn().mockResolvedValue({ ...result, message: "private response" });
     fetch.mockResolvedValue({ ok: status < 300, status, json });
     const error = await exchangeLoginCredentials(credentials).catch((error) => error);
     expect(error).toMatchObject({
-      category: { 401: "invalid-credentials", 500: "http-error", 201: "malformed-response" }[status], status,
+      category: { 401: "invalid-credentials", 429: "rate-limited", 500: "http-error", 201: "malformed-response" }[status], status,
     });
     expect(error.message).not.toContain("private");
     expect(json).not.toHaveBeenCalled();
