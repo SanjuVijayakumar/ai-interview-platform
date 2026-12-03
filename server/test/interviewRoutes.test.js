@@ -54,10 +54,18 @@ function queryResults(value, onSelect) {
   };
 }
 
+function matchesInterview(interview, filter) {
+  return (!filter.$expr || interview.user instanceof mongoose.Types.ObjectId) &&
+    sameId(interview.user, filter.user) &&
+    (!filter.difficulty || interview.difficulty === filter.difficulty) &&
+    (!filter.title || filter.title.test(interview.title));
+}
+
 async function withApi(t, { interviews = [], sessions = [], createError } = {}) {
   const oldSecret = process.env.JWT_SECRET;
   const originals = {
     find: Interview.find,
+    countDocuments: Interview.countDocuments,
     findOne: Interview.findOne,
     create: Interview.create,
     findOneAndUpdate: Interview.findOneAndUpdate,
@@ -67,10 +75,36 @@ async function withApi(t, { interviews = [], sessions = [], createError } = {}) 
   };
   process.env.JWT_SECRET = testSecret;
 
-  const calls = { interviewFind: 0, resultFind: 0, resultFilters: [], resultProjection: "", created: null, update: null };
-  Interview.find = (filter) => {
+  const calls = { interviewFind: 0, counts: [], pages: [], resultFind: 0, resultFilters: [], resultProjection: "", created: null, update: null };
+  Interview.countDocuments = (filter) => {
+    calls.counts.push(filter);
+    return { exec: async () => interviews.filter((interview) => matchesInterview(interview, filter)).length };
+  };
+  Interview.find = (filter, projection) => {
     calls.interviewFind += 1;
-    return queryResults(interviews.filter((interview) => sameId(interview.user, filter.user)));
+    const rows = interviews.filter((interview) => matchesInterview(interview, filter));
+    if (!projection) return queryResults(rows);
+    const page = { filter, projection };
+    calls.pages.push(page);
+    return {
+      sort(order) { page.order = order; return this; },
+      skip(offset) { page.offset = offset; return this; },
+      limit(limit) { page.limit = limit; return this; },
+      async exec() {
+        return rows.sort((left, right) => {
+          for (const [key, direction] of Object.entries(page.order)) {
+            const a = key === "createdAt" ? +left[key] : String(left[key]);
+            const b = key === "createdAt" ? +right[key] : String(right[key]);
+            if (a !== b) return (a > b ? 1 : -1) * direction;
+          }
+          return 0;
+        }).slice(page.offset, page.offset + page.limit).map((row) => ({
+          _id: row._id,
+          toObject: () => Object.fromEntries(projection.split(" ")
+            .filter((key) => Object.hasOwn(row, key)).map((key) => [key, row[key]])),
+        }));
+      },
+    };
   };
   Interview.findOne = async (filter) => interviews.find((interview) =>
     sameId(interview._id, filter._id) && sameId(interview.user, filter.user),
@@ -130,6 +164,7 @@ async function withApi(t, { interviews = [], sessions = [], createError } = {}) 
   t.after(async () => {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     Interview.find = originals.find;
+    Interview.countDocuments = originals.countDocuments;
     Interview.findOne = originals.findOne;
     Interview.create = originals.create;
     Interview.findOneAndUpdate = originals.findOneAndUpdate;
@@ -156,6 +191,104 @@ async function withApi(t, { interviews = [], sessions = [], createError } = {}) 
   };
   return { request, calls };
 }
+
+test("opt-in interview pagination keeps legacy shape and uses stable bounded pages", async (t) => {
+  const userId = new mongoose.Types.ObjectId();
+  const interviews = Array.from({ length: 27 }, () => makeInterview(userId));
+  const api = await withApi(t, { interviews });
+  const legacy = await api.request("/", { userId });
+  assert.deepEqual(legacy.body, {
+    success: true, count: 27,
+    interviews: interviews.map((row) => ({
+      ...JSON.parse(JSON.stringify(row.toObject())), practiceStatus: "scheduled",
+    })),
+  });
+  assert.equal(api.calls.counts.length, 0);
+
+  const first = await api.request("/?page=1", { userId });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.count, 25);
+  assert.equal(first.body.totalInterviews, 27);
+  assert.deepEqual(first.body.pagination, { page: 1, limit: 25, totalRecords: 27, totalPages: 2 });
+  const byDescendingId = interviews.map(({ _id }) => String(_id)).reverse();
+  assert.deepEqual(first.body.interviews.map(({ _id }) => _id), byDescendingId.slice(0, 25));
+  assert.deepEqual(api.calls.pages[0].order, { createdAt: -1, _id: -1 });
+  assert.equal(api.calls.counts.length, 1);
+  assert.deepEqual(api.calls.resultFilters.at(-1).interview.$in.map(String), byDescendingId.slice(0, 25));
+
+  const second = await api.request("/?page=2&limit=25", { userId });
+  assert.equal(second.status, 200);
+  assert.deepEqual(second.body.interviews.map(({ _id }) => _id), byDescendingId.slice(25));
+  const boundary = await api.request("/?page=101&limit=100", { userId });
+  assert.equal(boundary.status, 200);
+  assert.deepEqual(boundary.body, {
+    success: true, count: 0, interviews: [], totalInterviews: 27,
+    pagination: { page: 101, limit: 100, totalRecords: 27, totalPages: 1 },
+  });
+  assert.equal(api.calls.pages.at(-1).offset, 10_000);
+  assert.equal(api.calls.resultFind, 3);
+});
+
+test("interview pagination counts and searches only owned interviews before paging", async (t) => {
+  const userId = new mongoose.Types.ObjectId();
+  const otherUser = new mongoose.Types.ObjectId();
+  const match = makeInterview(userId, { title: "Learn C++ [API]", difficulty: "Advanced", internal: "private" });
+  const otherDifficulty = makeInterview(userId, { title: "C++ [API]", difficulty: "Beginner" });
+  const otherTitle = makeInterview(userId, { title: "Learn C [API]", difficulty: "Advanced" });
+  const foreign = makeInterview(otherUser, { title: match.title, difficulty: match.difficulty });
+  const api = await withApi(t, {
+    interviews: [match, otherDifficulty, otherTitle, foreign],
+    sessions: [
+      makeSession(userId, match._id, "in-progress", { answers: ["private answer"] }),
+      makeSession(otherUser, match._id, "completed"),
+      makeSession(userId, otherTitle._id, "completed"),
+    ],
+  });
+
+  const search = encodeURIComponent(" c++ [api] ");
+  for (const [query, count] of [[`search=${search}`, 2], ["difficulty=Advanced", 2]]) {
+    const response = await api.request(`/?${query}`, { userId });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.pagination.totalRecords, count);
+    assert.equal(response.body.pagination.page, 1);
+    assert.equal(response.body.totalInterviews, 3);
+  }
+  const combined = await api.request(`/?search=${search}&difficulty=Advanced&limit=1`, { userId });
+  assert.equal(combined.status, 200);
+  assert.equal(combined.body.count, 1);
+  assert.equal(combined.body.totalInterviews, 3);
+  assert.deepEqual(combined.body.pagination, { page: 1, limit: 1, totalRecords: 1, totalPages: 1 });
+  assert.deepEqual(combined.body.interviews.map(({ _id, practiceStatus }) => [_id, practiceStatus]),
+    [[String(match._id), "in-progress"]]);
+  assert.equal(Object.hasOwn(combined.body.interviews[0], "internal"), false);
+  assert.ok(!JSON.stringify(combined.body).includes("private answer"));
+  assert.deepEqual(api.calls.resultFilters.at(-1).interview.$in.map(String), [String(match._id)]);
+
+  const empty = await api.request("/?search=no-match", { userId });
+  assert.deepEqual(empty.body, {
+    success: true, interviews: [], count: 0, totalInterviews: 3,
+    pagination: { page: 1, limit: 25, totalRecords: 0, totalPages: 0 },
+  });
+  assert.equal(api.calls.resultFind, 3);
+});
+
+test("interview pagination rejects invalid parameters before list queries", async (t) => {
+  const api = await withApi(t);
+  const userId = new mongoose.Types.ObjectId();
+  for (const query of [
+    "page=0", "page=1.5", "page=9007199254740992", "limit=101", "limit=0",
+    "page=102&limit=100", "page=1&%70age=2", "search=a&search=b", "page",
+    "page=1&", "search=%ZZ", "search=%ED%A0%80", "search=a%00",
+    "search=" + "a".repeat(101), "difficulty=advanced", "search%5B%24ne%5D=x", "user=other",
+  ]) {
+    assert.deepEqual(await api.request(`/?${query}`, { userId }), {
+      status: 400, body: { success: false, message: "Invalid interview list parameters" },
+    }, query);
+  }
+  assert.equal(api.calls.interviewFind, 0);
+  assert.equal(api.calls.counts.length, 0);
+  assert.equal(api.calls.resultFind, 0);
+});
 
 test("interview list derives scheduled, in-progress, and completed status with completed precedence", async (t) => {
   const user = new mongoose.Types.ObjectId();

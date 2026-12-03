@@ -3,9 +3,37 @@ import mongoose from "mongoose";
 import Interview from "../models/Interview.js";
 import authMiddleware, { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
 import { getInterviewPracticeStatuses } from "../utils/interviewPracticeStatus.js";
+import { pageMetadata, parsePaginatedQuery } from "../utils/pagination.js";
 
 const router = express.Router();
 const interviewDifficulties = new Set(Interview.schema.path("difficulty").enumValues);
+const listQueryKeys = ["page", "limit", "search", "difficulty"];
+const interviewListFields = "_id user title category difficulty status startedAt completedAt createdAt updatedAt __v";
+
+function parseInterviewListQuery(rawQuery) {
+  const parsed = parsePaginatedQuery(rawQuery, listQueryKeys);
+  if (!parsed) return null;
+  const search = parsed.params.get("search") ?? "";
+  const difficulty = parsed.params.get("difficulty");
+  if ([...search].length > 100 || (difficulty !== undefined && !interviewDifficulties.has(difficulty))) return null;
+  return { ...parsed.pagination, search: search.trim(), difficulty };
+}
+
+async function listInterviewPage(user, { page, limit, search, difficulty }) {
+  const ownerFilter = { user, $expr: { $eq: [{ $type: "$user" }, "objectId"] } };
+  const filter = { ...ownerFilter };
+  if (search) filter.title = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+  if (difficulty) filter.difficulty = difficulty;
+
+  const filteredCount = Interview.countDocuments(filter).exec();
+  const [interviews, totalRecords, totalInterviews] = await Promise.all([
+    Interview.find(filter, interviewListFields).sort({ createdAt: -1, _id: -1 })
+      .skip((page - 1) * limit).limit(limit).exec(),
+    filteredCount,
+    search || difficulty ? Interview.countDocuments(ownerFilter).exec() : filteredCount,
+  ]);
+  return { interviews, metadata: { totalInterviews, pagination: pageMetadata({ page, limit }, totalRecords) } };
+}
 
 // POST: Create a new interview
 router.post("/", authMiddleware, async (req, res) => {
@@ -56,15 +84,23 @@ router.post("/", authMiddleware, async (req, res) => {
   }
 });
 
-// Retrieve all interviews - authenticated user
+// Retrieve owned interviews, with pagination when query parameters are supplied.
 router.get("/", authMiddleware, async (req, res) => {
   try {
-    const interviews = await Interview.find({
-      user: req.user.userId,
-    }).sort({ createdAt: -1 });
+    const queryStart = req.originalUrl.indexOf("?");
+    const rawQuery = queryStart === -1 ? "" : req.originalUrl.slice(queryStart + 1);
+    const query = rawQuery ? parseInterviewListQuery(rawQuery) : null;
+    if (rawQuery && !query) {
+      return res.status(400).json({ success: false, message: "Invalid interview list parameters" });
+    }
+
+    const user = req.user.userId;
+    const { interviews, metadata } = query ? await listInterviewPage(user, query) : {
+      interviews: await Interview.find({ user }).sort({ createdAt: -1 }),
+    };
     const practiceStatuses = await getInterviewPracticeStatuses(
       interviews.map((interview) => interview._id),
-      req.user.userId
+      user
     );
     const interviewsWithPracticeStatus = interviews.map((interview) => ({
       ...interview.toObject(),
@@ -75,6 +111,7 @@ router.get("/", authMiddleware, async (req, res) => {
       success: true,
       count: interviews.length,
       interviews: interviewsWithPracticeStatus,
+      ...metadata,
     });
   } catch (error) {
     res.status(500).json({

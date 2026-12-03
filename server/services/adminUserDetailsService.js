@@ -5,6 +5,7 @@ import InterviewResult from "../models/InterviewResult.js";
 import { accountManagementEnabled } from "../config/accountStatusRelease.js";
 import { readBsonNumber } from "../utils/accountState.js";
 import { ACCOUNT_STATE_PROJECTION, serializeAccountState } from "../utils/adminAccountState.js";
+import { pageMetadata, parsePagination } from "../utils/pagination.js";
 import {
   EVALUATION_STATUSES, averageEvaluationScore, countIf, eligibleScoreExpression, evaluationCountFields,
 } from "../utils/adminEvaluationStats.js";
@@ -16,17 +17,12 @@ const HISTORY_FIELDS = { _id: 1, title: 1, category: 1, difficulty: 1, createdAt
 const DIFFICULTIES = new Set(["Beginner", "Intermediate", "Advanced"]);
 
 export function parseAdminUserHistoryQuery(rawQuery) {
-  const options = { page: 1, limit: 25 };
-  const seen = new Set();
+  const params = new Map();
   for (const [key, value] of new URLSearchParams(`?${rawQuery}`)) {
-    if (!Object.hasOwn(options, key) || seen.has(key) || !/^[0-9]+$/.test(value)) return null;
-    const number = Number(value);
-    if (!Number.isSafeInteger(number) || number < 1) return null;
-    options[key] = number;
-    seen.add(key);
+    if ((key !== "page" && key !== "limit") || params.has(key)) return null;
+    params.set(key, value);
   }
-  const { page, limit } = options;
-  return limit <= 100 && page - 1 <= Math.floor(10_000 / limit) ? options : null;
+  return parsePagination(params);
 }
 
 const objectId = (value) => value instanceof mongoose.Types.ObjectId ? value.toHexString() : null;
@@ -157,6 +153,6 @@ export async function getAdminUserInterviews(userId, { page, limit }, models = M
         attemptCount: counts?.attemptCount ?? 0,
       };
     }),
-    pagination: { page, limit, totalRecords, totalPages: Math.ceil(totalRecords / limit) },
+    pagination: pageMetadata({ page, limit }, totalRecords),
   };
 }

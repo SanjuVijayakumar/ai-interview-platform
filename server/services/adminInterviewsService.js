@@ -8,7 +8,9 @@ import { ACCOUNT_STATE_PROJECTION, serializeAccountState } from "../utils/adminA
 import {
   EVALUATION_STATUSES, averageEvaluationScore, countIf, eligibleScoreExpression, evaluationCountFields,
 } from "../utils/adminEvaluationStats.js";
-import { parseAdminUserHistoryQuery } from "./adminUserDetailsService.js";
+import { pageMetadata, parsePaginatedQuery as parseQuery } from "../utils/pagination.js";
+
+export { parseQuery };
 
 const MODELS = { Interview, InterviewResult, Question, User };
 const QUERY_OPTIONS = { maxTimeMS: 3_000, collation: { locale: "simple" }, promoteValues: false };
@@ -24,21 +26,6 @@ const ATTEMPT_FIELDS = {
 const PAGINATION_KEYS = ["page", "limit"];
 const LIST_KEYS = [...PAGINATION_KEYS, "search", "category", "difficulty", "practiceStatus", "sortBy", "sortOrder"];
 const SORT_FIELDS = ["title", "createdAt", "difficulty"];
-
-export function parseQuery(rawQuery, keys) {
-  if (rawQuery.length > 4096 || (rawQuery && rawQuery.split("&").some((pair) => !pair.includes("=")))) return null;
-  // URLSearchParams decodes malformed UTF-8 with replacement characters.
-  try { decodeURIComponent(rawQuery); } catch { return null; }
-  const params = new Map();
-  for (const [key, value] of new URLSearchParams(`?${rawQuery}`)) {
-    if (!keys.includes(key) || params.has(key) || /\p{Cc}/u.test(value)) return null;
-    params.set(key, value);
-  }
-  const pagination = parseAdminUserHistoryQuery(
-    new URLSearchParams([...params].filter(([key]) => PAGINATION_KEYS.includes(key))).toString(),
-  );
-  return pagination ? { params, pagination } : null;
-}
 
 export function parseAdminInterviewChildQuery(rawQuery) {
   return parseQuery(rawQuery, PAGINATION_KEYS)?.pagination ?? null;
@@ -69,10 +56,6 @@ export const timestamp = (value) => value instanceof Date && Number.isFinite(val
 const count = (value) => readBsonNumber(value ?? 0);
 const pageStages = ({ page, limit }) => [{ $skip: (page - 1) * limit }, { $limit: limit }];
 const run = (model, pipeline) => model.aggregate(pipeline).option(QUERY_OPTIONS).exec();
-
-function pageMetadata({ page, limit }, totalRecords) {
-  return { page, limit, totalRecords, totalPages: Math.ceil(totalRecords / limit) };
-}
 
 function scalarStatus(field, fallback) {
   return { $cond: [bsonType(field, "string"), field, fallback] };
