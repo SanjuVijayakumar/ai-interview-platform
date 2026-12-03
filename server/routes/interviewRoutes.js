@@ -5,17 +5,26 @@ import authMiddleware, { recheckAuthorization, sendAuthorizationError } from "..
 import { getInterviewPracticeStatuses } from "../utils/interviewPracticeStatus.js";
 
 const router = express.Router();
+const interviewDifficulties = new Set(Interview.schema.path("difficulty").enumValues);
 
 // POST: Create a new interview
 router.post("/", authMiddleware, async (req, res) => {
   try {
-    const { title, category, difficulty } = req.body;
+    const { title, category, difficulty } = req.body ?? {};
     const user = req.user.userId;
 
-    if ( !title || !category || !difficulty) {
+    if ([title, category, difficulty].some((value) => value == null || value === "")) {
       return res.status(400).json({
         success: false,
         message: "All fields are required",
+      });
+    }
+    if (typeof title !== "string" || !title.trim() ||
+        typeof category !== "string" || !category.trim() ||
+        !interviewDifficulties.has(difficulty)) {
+      return res.status(400).json({
+        success: false,
+        message: "Provide a valid title, category, and difficulty",
       });
     }
 
@@ -34,9 +43,15 @@ router.post("/", authMiddleware, async (req, res) => {
     });
   } catch (error) {
     if (sendAuthorizationError(res, error)) return;
+    if (error instanceof mongoose.Error.ValidationError || error instanceof mongoose.Error.CastError) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid interview details",
+      });
+    }
     res.status(500).json({
       success: false,
-      message: error.message,
+      message: "Failed to create interview",
     });
   }
 });

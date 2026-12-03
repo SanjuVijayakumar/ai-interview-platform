@@ -54,7 +54,7 @@ function queryResults(value, onSelect) {
   };
 }
 
-async function withApi(t, { interviews = [], sessions = [] } = {}) {
+async function withApi(t, { interviews = [], sessions = [], createError } = {}) {
   const oldSecret = process.env.JWT_SECRET;
   const originals = {
     find: Interview.find,
@@ -77,6 +77,7 @@ async function withApi(t, { interviews = [], sessions = [] } = {}) {
   ) || null;
   Interview.create = async (document) => {
     calls.created = document;
+    if (createError) throw createError;
     return { _id: new mongoose.Types.ObjectId(), ...document };
   };
   Interview.findOneAndUpdate = async (filter, update) => {
@@ -263,7 +264,7 @@ test("list response performs one session metadata query and exposes no session c
   assert.equal(serialized.includes("evaluationStatus"), false);
 });
 
-test("create and update cannot persist practiceStatus and retain CRUD response wrappers", async (t) => {
+test("create keeps ownership server-controlled and CRUD ignores practiceStatus", async (t) => {
   const user = new mongoose.Types.ObjectId();
   const interview = makeInterview(user);
   const api = await withApi(t, { interviews: [interview] });
@@ -274,15 +275,21 @@ test("create and update cannot persist practiceStatus and retain CRUD response w
       title: "New interview",
       category: "Engineering",
       difficulty: "Beginner",
+      user: String(new mongoose.Types.ObjectId()),
+      status: "completed",
       practiceStatus: "completed",
     },
   });
 
   assert.equal(created.status, 201);
-  assert.equal(created.body.success, true);
-  assert.equal(created.body.interview.title, "New interview");
-  assert.equal(Object.hasOwn(api.calls.created, "practiceStatus"), false);
-  assert.equal(Object.hasOwn(created.body.interview, "practiceStatus"), false);
+  const fields = { user: String(user), title: "New interview", category: "Engineering", difficulty: "Beginner" };
+  assert.deepEqual(api.calls.created, fields);
+  assert.ok(mongoose.isObjectIdOrHexString(created.body.interview._id));
+  assert.deepEqual(created.body, {
+    success: true,
+    message: "Interview created successfully",
+    interview: { _id: created.body.interview._id, ...fields },
+  });
 
   const updated = await api.request(`/${interview._id}`, {
     userId: user,
@@ -302,6 +309,50 @@ test("create and update cannot persist practiceStatus and retain CRUD response w
   });
   assert.equal(attemptOnly.status, 400);
   assert.deepEqual(api.calls.update.update.$set, { title: "Updated title" });
+});
+
+test("interview creation rejects incomplete and invalid input before persistence", async (t) => {
+  const api = await withApi(t);
+  const userId = new mongoose.Types.ObjectId();
+  const valid = { title: "New interview", category: "Engineering", difficulty: "Beginner" };
+  const cases = [
+    [{}, "All fields are required"],
+    [{ ...valid, title: 42 }, "Provide a valid title, category, and difficulty"],
+    [{ ...valid, category: { name: "Engineering" } }, "Provide a valid title, category, and difficulty"],
+    [{ ...valid, title: "  " }, "Provide a valid title, category, and difficulty"],
+    [{ ...valid, difficulty: ["Beginner"] }, "Provide a valid title, category, and difficulty"],
+    [{ ...valid, difficulty: "Expert" }, "Provide a valid title, category, and difficulty"],
+  ];
+  for (const [body, message] of cases) {
+    assert.deepEqual(await api.request("/", { userId, method: "POST", body }), {
+      status: 400,
+      body: { success: false, message },
+    });
+  }
+  assert.equal(api.calls.created, null);
+});
+
+test("interview creation sanitizes model and database errors", async (t) => {
+  const details = "synthetic internal database details";
+  const validationError = new mongoose.Error.ValidationError();
+  validationError.addError("title", new mongoose.Error.ValidatorError({ path: "title", message: details }));
+  const cases = [
+    ["model validation error", validationError, 400, "Invalid interview details"],
+    ["model cast error", new mongoose.Error.CastError("String", details, "title"), 400, "Invalid interview details"],
+    ["unexpected database error", new Error(details), 500, "Failed to create interview"],
+  ];
+  for (const [label, createError, status, message] of cases) {
+    await t.test(label, async (subtest) => {
+      const api = await withApi(subtest, { createError });
+      const userId = new mongoose.Types.ObjectId();
+      const body = { title: "New interview", category: "Engineering", difficulty: "Beginner" };
+      assert.deepEqual(await api.request("/", { userId, method: "POST", body }), {
+        status,
+        body: { success: false, message },
+      });
+      assert.deepEqual(api.calls.created, { user: String(userId), ...body });
+    });
+  }
 });
 
 test("interview list and detail require authentication", async (t) => {
