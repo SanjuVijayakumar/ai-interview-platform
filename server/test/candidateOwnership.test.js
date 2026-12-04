@@ -34,7 +34,8 @@ function candidate(label) {
   };
   const session = {
     _id: new ObjectId(), user: user._id, interview: interview._id, status: "in-progress",
-    startedAt: new Date("2026-01-01T00:00:00Z"), totalQuestions: 1, answers: [answer],
+    startedAt: new Date("2026-01-01T00:00:00Z"), createdAt: new Date("2026-01-01T00:00:00Z"),
+    totalQuestions: 1, answers: [answer], evaluationModel: "private evaluation model",
   };
   const evaluation = {
     ...session, _id: new ObjectId(), status: "completed", completedAt: new Date("2026-01-01T00:05:00Z"),
@@ -47,6 +48,10 @@ function candidate(label) {
 // Match the actual filter keys: a missing owner predicate must leave the foreign row visible.
 function matches(row, filter) {
   return Object.entries(filter).every(([key, value]) => {
+    if (key === "$expr") {
+      assert.deepEqual(value, { $eq: [{ $type: "$user" }, "objectId"] });
+      return row.user instanceof ObjectId;
+    }
     if (Array.isArray(value?.$in)) return value.$in.some((id) => String(id) === String(row[key]));
     if (value?.$ne !== undefined) return row[key] !== value.$ne;
     if (value?.$elemMatch) return row[key].some((item) => matches(item, value.$elemMatch));
@@ -58,7 +63,22 @@ function matches(row, filter) {
 function stubCollection(t, model, rows, unexpectedWrites) {
   const matching = (filter) => rows.filter((row) => matches(row, filter));
   t.mock.method(model.collection, "findOne", async (filter) => matching(filter)[0] ?? null);
-  t.mock.method(model.collection, "find", (filter) => ({ toArray: async () => matching(filter) }));
+  t.mock.method(model.collection, "find", (filter, { sort, skip = 0, limit } = {}) => ({
+    async toArray() {
+      const rows = matching(filter);
+      const fields = Object.entries(sort ?? {});
+      rows.sort((left, right) => {
+        for (const [key, direction] of fields) {
+          const a = key === "createdAt" ? +left[key] : String(left[key]);
+          const b = key === "createdAt" ? +right[key] : String(right[key]);
+          if (a !== b) return (a > b ? 1 : -1) * direction;
+        }
+        return 0;
+      });
+      return rows.slice(skip, limit === undefined ? undefined : skip + limit);
+    },
+  }));
+  t.mock.method(model.collection, "countDocuments", async (filter) => matching(filter).length);
   for (const method of ["insertOne", "updateOne", "findOneAndUpdate", "findOneAndDelete"]) {
     t.mock.method(model.collection, method, async (filter) => {
       if (method !== "insertOne" && matching(filter).length === 0) return null;
@@ -132,6 +152,40 @@ async function read(request, path) {
   assert.equal(response.body.success, true, path);
   return response.body;
 }
+
+test("result pagination pages only owned records and retains populated and sanitized answers", async (t) => {
+  const { alice, bob, owner, other } = await withApi(t);
+  const legacy = await read(owner, "/results");
+  assert.deepEqual(Object.keys(legacy).sort(), ["count", "results", "success"]);
+  assert.equal(legacy.count, 2);
+  const defaults = await read(owner, "/results?page=1");
+  assert.deepEqual(defaults.pagination, { page: 1, limit: 25, totalRecords: 2, totalPages: 1 });
+  assert.equal(defaults.count, 2);
+
+  const first = await read(owner, "/results?limit=1");
+  const second = await read(owner, "/results?page=2&limit=1");
+  assert.deepEqual(first.pagination, { page: 1, limit: 1, totalRecords: 2, totalPages: 2 });
+  assert.deepEqual(second.pagination, { page: 2, limit: 1, totalRecords: 2, totalPages: 2 });
+  assert.equal(first.count, 1);
+  assert.equal(second.count, 1);
+  assert.deepEqual([first.results[0]._id, second.results[0]._id], [String(alice.evaluation._id), String(alice.session._id)]);
+  assert.equal(first.results[0].interview.title, alice.interview.title);
+  assert.equal(first.results[0].answers[0].answerText, alice.session.answers[0].answerText);
+  assert.equal(Object.hasOwn(first.results[0].answers[0], "referenceAnswerSnapshot"), false);
+  assert.equal(Object.hasOwn(first.results[0], "evaluationModel"), false);
+  assert.deepEqual(first.results[0], legacy.results.find(({ _id }) => _id === first.results[0]._id));
+  assert.equal((await read(other, "/results?limit=1")).results[0]._id, String(bob.evaluation._id));
+
+  assert.deepEqual(await read(owner, "/results?page=101&limit=100"), {
+    success: true, count: 0, results: [],
+    pagination: { page: 101, limit: 100, totalRecords: 2, totalPages: 1 },
+  });
+  for (const query of ["page=0", "limit=101", "page=102&limit=100", "page=1&%70age=2", "page", "limit=%ZZ", "user=other"]) {
+    assert.deepEqual(await owner(`/results?${query}`), {
+      status: 400, body: { success: false, message: "Invalid result list parameters" },
+    }, query);
+  }
+});
 
 test("candidate interviews and questions are isolated by interview ownership", async (t) => {
   const { alice, bob, owner, other, assertNoWrites } = await withApi(t);

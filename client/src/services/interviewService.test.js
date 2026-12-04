@@ -4,6 +4,7 @@ import {
   createInterview,
   deleteInterview,
   getInterviewById,
+  getInterviewPage,
   getInterviews,
   updateInterview,
 } from "./interviewService.js";
@@ -126,6 +127,22 @@ it("preserves the legacy list validation and empty-list behavior", async () => {
   fetch.mockResolvedValueOnce(response({ interviews: [] })).mockResolvedValueOnce(response({}));
   await expect(getInterviews()).resolves.toEqual([]);
   await expectLegacyError(getInterviews(), "The interviews response was not in the expected format.");
+});
+
+it("encodes paginated search and validates the response through the supplied capability", async () => {
+  const signal = new AbortController().signal;
+  const page = { ...list, totalInterviews: 26, pagination: { page: 2, limit: 25, totalRecords: 26, totalPages: 2 } };
+  const capability = { isCurrent: () => true, fetch: vi.fn().mockResolvedValue(response(page)) };
+  const query = { page: 2, search: "C++ & API", difficulty: "Intermediate" };
+  await expect(getInterviewPage(query, { capability, signal })).resolves.toEqual({
+    interviews: [interview], count: 1, totalInterviews: 26, pagination: page.pagination,
+  });
+  expect(capability.fetch).toHaveBeenCalledExactlyOnceWith(
+    url + "?page=2&limit=25&search=C%2B%2B+%26+API&difficulty=Intermediate", { method: "GET", signal },
+  );
+  expect(fetch).not.toHaveBeenCalled();
+  capability.fetch.mockResolvedValue(response(list));
+  await expectRequestError(getInterviewPage(query, { capability }), "malformed-response", 200);
 });
 
 it("preserves legacy detail encoding and extraction from an empty envelope", async () => {

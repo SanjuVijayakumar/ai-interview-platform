@@ -6,7 +6,7 @@ import { createMemoryRouter, Link, MemoryRouter, RouterProvider } from "react-ro
 import InterviewsPage, { CapabilityBoundInterviewsPage } from "./InterviewsPage.jsx";
 import ProtectedSessionBoundary from "../components/auth/ProtectedSessionBoundary.jsx";
 import { AuthProvider, useAuth } from "../contexts/AuthContext.jsx";
-import { createInterview, deleteInterview, getInterviews, updateInterview } from "../services/interviewService.js";
+import { createInterview, deleteInterview, getInterviewPage, updateInterview } from "../services/interviewService.js";
 
 vi.mock("../services/interviewService.js", async (importOriginal) => {
   const actual = await importOriginal();
@@ -14,7 +14,7 @@ vi.mock("../services/interviewService.js", async (importOriginal) => {
     ...actual,
     createInterview: vi.fn(actual.createInterview),
     deleteInterview: vi.fn(actual.deleteInterview),
-    getInterviews: vi.fn(actual.getInterviews),
+    getInterviewPage: vi.fn(actual.getInterviewPage),
     updateInterview: vi.fn(actual.updateInterview),
   };
 });
@@ -41,6 +41,13 @@ function renderPage() {
   return { ...render(<RouterProvider router={router} />), router };
 }
 
+function pageData(interviews, { page = 1, total = interviews.length, filtered = total } = {}) {
+  return {
+    interviews, count: interviews.length, totalInterviews: total,
+    pagination: { page, limit: 25, totalRecords: filtered, totalPages: Math.ceil(filtered / 25) },
+  };
+}
+
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
@@ -48,17 +55,17 @@ afterEach(() => {
 
 describe("InterviewsPage practice status", () => {
   beforeEach(() => {
-    getInterviews.mockResolvedValue([interview]);
+    getInterviewPage.mockResolvedValue(pageData([interview]));
     createInterview.mockResolvedValue({ _id: "new-interview" });
     updateInterview.mockResolvedValue({ ...interview });
     deleteInterview.mockResolvedValue({});
   });
   it("uses practiceStatus for cards with consistent labels and styles", async () => {
-    getInterviews.mockResolvedValue([
+    getInterviewPage.mockResolvedValue(pageData([
       { ...interview, _id: "scheduled", title: "Scheduled practice", status: "completed", practiceStatus: "scheduled" },
       { ...interview, _id: "active", title: "Active practice", status: "completed", practiceStatus: "in-progress" },
       { ...interview, _id: "done", title: "Completed practice", status: "scheduled", practiceStatus: "completed" },
-    ]);
+    ]));
     renderPage();
 
     expect(await screen.findByText("Scheduled practice")).toBeInTheDocument();
@@ -74,7 +81,7 @@ describe("InterviewsPage practice status", () => {
     const item = { ...interview, status: storedStatus };
     if (practiceStatus !== undefined) item.practiceStatus = practiceStatus;
     else delete item.practiceStatus;
-    getInterviews.mockResolvedValue([item]);
+    getInterviewPage.mockResolvedValue(pageData([item]));
     renderPage();
 
     expect(await screen.findByText("Frontend Engineer")).toBeInTheDocument();
@@ -84,9 +91,9 @@ describe("InterviewsPage practice status", () => {
 
   it("keeps manual status in the edit form, excludes practiceStatus from PATCH, and reloads derived status", async () => {
     const user = userEvent.setup();
-    getInterviews
-      .mockResolvedValueOnce([interview])
-      .mockResolvedValueOnce([{ ...interview, status: "scheduled", practiceStatus: "completed" }]);
+    getInterviewPage
+      .mockResolvedValueOnce(pageData([interview]))
+      .mockResolvedValueOnce(pageData([{ ...interview, status: "scheduled", practiceStatus: "completed" }]));
     updateInterview.mockResolvedValue({ ...interview, practiceStatus: "in-progress" });
     renderPage();
 
@@ -97,7 +104,7 @@ describe("InterviewsPage practice status", () => {
     await user.selectOptions(manualStatus, "scheduled");
     await user.click(screen.getByRole("button", { name: "Save changes" }));
 
-    await waitFor(() => expect(getInterviews).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getInterviewPage).toHaveBeenCalledTimes(2));
     expect(updateInterview).toHaveBeenCalledWith("interview-1", {
       title: "Frontend Engineer",
       category: "Engineering",
@@ -110,15 +117,15 @@ describe("InterviewsPage practice status", () => {
 
   it("does not send practiceStatus when creating an interview", async () => {
     const user = userEvent.setup();
-    getInterviews
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{
+    getInterviewPage
+      .mockResolvedValueOnce(pageData([]))
+      .mockResolvedValueOnce(pageData([{
         ...interview,
         _id: "new-interview",
         title: "New practice",
         status: "scheduled",
         practiceStatus: "scheduled",
-      }]);
+      }]));
     renderPage();
 
     await user.click(await screen.findByRole("button", { name: "Create your first interview" }));
@@ -126,7 +133,7 @@ describe("InterviewsPage practice status", () => {
     await user.type(screen.getByLabelText("Category"), "Engineering");
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Create interview" }));
 
-    await waitFor(() => expect(getInterviews).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getInterviewPage).toHaveBeenCalledTimes(2));
     expect(createInterview).toHaveBeenCalledWith({
       title: "New practice",
       category: "Engineering",
@@ -139,9 +146,9 @@ describe("InterviewsPage practice status", () => {
   it("refreshes practice status when returning after mock-session completion", async () => {
     const user = userEvent.setup();
     let interviewRequest = 0;
-    getInterviews.mockImplementation(async () => {
+    getInterviewPage.mockImplementation(async () => {
       interviewRequest += 1;
-      return [{ ...interview, practiceStatus: interviewRequest === 1 ? "in-progress" : "completed" }];
+      return pageData([{ ...interview, practiceStatus: interviewRequest === 1 ? "in-progress" : "completed" }]);
     });
     const { router } = renderPage();
 
@@ -150,12 +157,13 @@ describe("InterviewsPage practice status", () => {
     await user.click(screen.getByRole("link", { name: "Return to My Interviews" }));
 
     expect(await screen.findByLabelText("Practice status: Completed")).toBeInTheDocument();
-    expect(getInterviews).toHaveBeenCalledTimes(2);
+    expect(getInterviewPage).toHaveBeenCalledTimes(2);
   });
 });
 
 const api = "http://localhost:5000/api";
 const interviewsPath = "/interviews";
+const interviewPagePath = "/interviews?page=1&limit=25";
 const detailPath = `${interviewsPath}/${interview._id}`;
 const profilePath = "/auth/profile";
 const tokenA = "synthetic-interviews-token-a";
@@ -172,7 +180,7 @@ function json(body, status = 200) {
 }
 
 function list(...interviews) {
-  return json({ success: true, count: interviews.length, interviews });
+  return json({ success: true, ...pageData(interviews) });
 }
 
 function saved(record, status = 200) {
@@ -271,22 +279,122 @@ describe("prepared InterviewsPage", () => {
     async (_label, supplied) => {
       await mount(supplied);
       expect(screen.getByRole("alert")).toHaveTextContent("Your interview session is unavailable.");
-      expect(getInterviews).not.toHaveBeenCalled();
+      expect(getInterviewPage).not.toHaveBeenCalled();
       if (supplied?.fetch) expect(supplied.fetch).not.toHaveBeenCalled();
     },
   );
 
   it("preserves the list, filters, practice badge and detail link through ordinary rerenders", async () => {
-    capability.fetch.mockResolvedValueOnce(list(interview, { ...newInterview, difficulty: "Advanced" }));
+    capability.fetch.mockResolvedValueOnce(list(interview, { ...newInterview, difficulty: "Advanced" }))
+      .mockResolvedValueOnce(list(interview));
     const view = await mount();
-    fireEvent.change(screen.getByLabelText("Filter by difficulty"), { target: { value: "Intermediate" } });
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Frontend" } });
+    await act(async () => {
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Frontend" } });
+      fireEvent.change(screen.getByLabelText("Filter by difficulty"), { target: { value: "Intermediate" } });
+    });
     expect(screen.getByLabelText("Practice status: In Progress")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View Details" })).toHaveAttribute("href", detailPath);
     expect(screen.queryByText(newInterview.title)).not.toBeInTheDocument();
     await act(async () => view.rerender(tree(capability)));
     expect(screen.getByRole("searchbox")).toHaveValue("Frontend");
-    expect(capability.fetch).toHaveBeenCalledOnce();
+    expect(capability.fetch).toHaveBeenCalledTimes(2);
+    expect(capability.fetch.mock.lastCall[0]).toBe(api + interviewPagePath + "&search=Frontend&difficulty=Intermediate");
+  });
+
+  it("navigates pages, debounces search, and resets filters to page one with separate totals", async () => {
+    vi.useFakeTimers();
+    try {
+      capability.fetch
+        .mockResolvedValueOnce(json({ success: true, ...pageData([interview], { total: 26 }) }))
+        .mockResolvedValueOnce(json({ success: true, ...pageData([newInterview], { page: 2, total: 26 }) }))
+        .mockResolvedValueOnce(json({ success: true, ...pageData([interview], { total: 26, filtered: 1 }) }))
+        .mockResolvedValueOnce(json({ success: true, ...pageData([], { total: 26, filtered: 0 }) }));
+      await mount();
+      expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
+      await act(async () => click("Next page"));
+      expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
+      expect(screen.getByText(newInterview.title)).toBeInTheDocument();
+      expect(capability.fetch.mock.lastCall[0]).toBe(api + "/interviews?page=2&limit=25");
+
+      const search = screen.getByRole("searchbox");
+      fireEvent.change(search, { target: { value: "Front" } });
+      await act(async () => vi.advanceTimersByTimeAsync(200));
+      fireEvent.change(search, { target: { value: "Frontend" } });
+      await act(async () => vi.advanceTimersByTimeAsync(299));
+      expect(capability.fetch).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("status")).toHaveTextContent("Loading your interviews");
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(capability.fetch.mock.lastCall[0]).toBe(api + interviewPagePath + "&search=Frontend");
+      expect(screen.getByText("26", { exact: true })).toBeInTheDocument();
+      expect(screen.getByText("1 matching interview")).toBeInTheDocument();
+
+      await act(async () => fireEvent.change(screen.getByLabelText("Filter by difficulty"), { target: { value: "Advanced" } }));
+      expect(capability.fetch.mock.lastCall[0]).toBe(api + interviewPagePath + "&search=Frontend&difficulty=Advanced");
+      expect(screen.getByText("No matching interviews")).toBeInTheDocument();
+      expect(screen.getByText("0 matching interviews")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores an old page after a filter change and retries the newest query after failure", async () => {
+    const old = deferred();
+    capability.fetch
+      .mockResolvedValueOnce(json({ success: true, ...pageData([interview], { total: 26 }) }))
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json({ success: true, ...pageData([newInterview], { total: 26, filtered: 1 }) }));
+    await mount();
+    await act(async () => click("Next page"));
+    expect(screen.getByRole("status")).toHaveTextContent("Loading your interviews");
+    await act(async () => fireEvent.change(screen.getByLabelText("Filter by difficulty"), { target: { value: "Beginner" } }));
+    expect(capability.fetch.mock.calls[1][1].signal.aborted).toBe(true);
+    expect(screen.getByRole("alert")).toHaveTextContent("We couldn't load your interviews");
+    await act(async () => click("Reload interviews"));
+    expect(capability.fetch.mock.lastCall[0]).toBe(api + interviewPagePath + "&difficulty=Beginner");
+    await act(async () => old.resolve(json({ success: true, ...pageData([interview], { page: 2, total: 26 }) })));
+    expect(screen.getByText(newInterview.title)).toBeInTheDocument();
+    expect(screen.queryByText(interview.title)).not.toBeInTheDocument();
+  });
+
+  it("returns to the last available page after deleting the only interview on page two", async () => {
+    capability.fetch
+      .mockResolvedValueOnce(json({ success: true, ...pageData([interview], { total: 26 }) }))
+      .mockResolvedValueOnce(json({ success: true, ...pageData([newInterview], { page: 2, total: 26 }) }))
+      .mockResolvedValueOnce(saved(newInterview))
+      .mockResolvedValueOnce(json({ success: true, ...pageData([], { page: 2, total: 25 }) }))
+      .mockResolvedValueOnce(json({ success: true, ...pageData([interview], { total: 25 }) }));
+    await mount();
+    await act(async () => click("Next page"));
+    await act(async () => click("Delete"));
+    expect(capability.fetch.mock.calls.slice(2).map(([url, options]) => [url, options.method])).toEqual([
+      [api + "/interviews/new-interview", "DELETE"],
+      [api + "/interviews?page=2&limit=25", "GET"],
+      [api + interviewPagePath, "GET"],
+    ]);
+    expect(screen.getByText("Interview deleted.")).toBeInTheDocument();
+    expect(screen.getByText(interview.title)).toBeInTheDocument();
+  });
+
+  it("refreshes the current page after editing and page one after creating", async () => {
+    capability.fetch
+      .mockResolvedValueOnce(json({ success: true, ...pageData([newInterview], { total: 26 }) }))
+      .mockResolvedValueOnce(json({ success: true, ...pageData([interview], { page: 2, total: 26 }) }))
+      .mockResolvedValueOnce(saved(updatedInterview))
+      .mockResolvedValueOnce(json({ success: true, ...pageData([updatedInterview], { page: 2, total: 26 }) }))
+      .mockResolvedValueOnce(saved(newInterview, 201))
+      .mockResolvedValueOnce(json({ success: true, ...pageData([newInterview], { total: 27 }) }));
+    await mount();
+    await act(async () => click("Next page"));
+    fillEdit();
+    await act(async () => submitForm());
+    expect(capability.fetch.mock.lastCall[0]).toBe(api + "/interviews?page=2&limit=25");
+    expect(screen.getByLabelText("Practice status: Completed")).toBeInTheDocument();
+    fillCreate();
+    await act(async () => submitForm());
+    expect(capability.fetch.mock.lastCall[0]).toBe(api + interviewPagePath);
+    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
   });
 
   it("rejects a replacement capability within the same mount and cancels the originating read", async () => {
@@ -329,9 +437,9 @@ describe("prepared InterviewsPage", () => {
     if (action === "delete") expect(confirm).toHaveBeenCalledOnce();
     await act(async () => pending.resolve(response()));
     expect(screen.getByText("Your practice starts here")).toBeInTheDocument();
-    expect(getInterviews.mock.calls).toEqual([
-      [{ capability, signal: expect.any(AbortSignal) }],
-      [{ capability, signal: expect.any(AbortSignal) }],
+    expect(getInterviewPage.mock.calls).toEqual([
+      [expect.objectContaining({ page: 1, limit: 25 }), { capability, signal: expect.any(AbortSignal) }],
+      [expect.objectContaining({ page: 1, limit: 25 }), { capability, signal: expect.any(AbortSignal) }],
     ]);
     expect(capability.fetch).toHaveBeenCalledTimes(3);
   });
@@ -503,7 +611,7 @@ describe("InterviewsPage with the real protected session boundary", () => {
 
   function planInitial() {
     plan(profilePath, identity());
-    plan(interviewsPath, list(interview));
+    plan(interviewPagePath, list(interview));
   }
 
   it.each(mutations)("verifies identity and binds $action and refresh to the originating bearer", async (mutation) => {
@@ -513,10 +621,10 @@ describe("InterviewsPage with the real protected session boundary", () => {
     await mount();
     expect(requests).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "My interviews" })).not.toBeInTheDocument();
-    plan(interviewsPath, list(interview));
+    plan(interviewPagePath, list(interview));
     await act(async () => profile.resolve(identity()));
     plan(path, response(), { method, payload });
-    plan(interviewsPath, action === "delete" ? list() : list(action === "create" ? newInterview : updatedInterview));
+    plan(interviewPagePath, action === "delete" ? list() : list(action === "create" ? newInterview : updatedInterview));
     await startMutation(mutation);
     const verb = { create: "created", update: "updated", delete: "deleted" }[action];
     expect(screen.getByText(`Interview ${verb}.`)).toBeInTheDocument();
@@ -530,8 +638,11 @@ describe("InterviewsPage with the real protected session boundary", () => {
   it.each([200, 503])("keeps an unsaved form, filters, and list during background verification (HTTP %i)", async (status) => {
     planInitial();
     const { auth } = await mount();
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Frontend" } });
-    fireEvent.change(screen.getByLabelText("Filter by difficulty"), { target: { value: "Intermediate" } });
+    plan(interviewPagePath + "&search=Frontend&difficulty=Intermediate", list(interview));
+    await act(async () => {
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Frontend" } });
+      fireEvent.change(screen.getByLabelText("Filter by difficulty"), { target: { value: "Intermediate" } });
+    });
     fillCreate("Unsaved practice");
     const form = screen.getByRole("dialog");
     const profile = deferred();
@@ -546,7 +657,7 @@ describe("InterviewsPage with the real protected session boundary", () => {
     expect(screen.getByRole("searchbox")).toHaveValue("Frontend");
     expect(screen.getByLabelText("Filter by difficulty")).toHaveValue("Intermediate");
     expect(screen.getByText(interview.title)).toBeInTheDocument();
-    expect(requests).toHaveLength(3);
+    expect(requests).toHaveLength(4);
   });
 
   it.each(mutations)("cancels pending $action on logout without refreshing", async (mutation) => {
@@ -579,7 +690,7 @@ describe("InterviewsPage with the real protected session boundary", () => {
     const nextUser = replacement.startsWith("same") ? userA : userB;
     const replacementInterview = { ...interview, title: "Replacement account interview" };
     plan(profilePath, identity(nextUser), { token: nextToken });
-    plan(interviewsPath, list(replacementInterview), { token: nextToken });
+    plan(interviewPagePath, list(replacementInterview), { token: nextToken });
     await act(async () => {
       localStorage.setItem("token", nextToken);
       if (replacement === "cross-tab") {
@@ -605,7 +716,7 @@ describe("InterviewsPage with the real protected session boundary", () => {
     expect(localStorage.getItem("token")).toBe(nextToken);
     expect(logoutEvent).not.toHaveBeenCalled();
     expect(router.state.location.pathname).toBe("/interviews");
-    plan(interviewsPath, list(newInterview), { token: nextToken });
+    plan(interviewPagePath, list(newInterview), { token: nextToken });
     await act(async () => next.resolve(saved(newInterview, 201)));
     expect(screen.getByText("Interview created.")).toBeInTheDocument();
   });
@@ -633,14 +744,14 @@ describe("InterviewsPage with the real protected session boundary", () => {
     planInitial();
     const refresh = deferred();
     plan(interviewsPath, saved(newInterview, 201), { method: "POST", payload: createPayload });
-    plan(interviewsPath, refresh.promise);
+    plan(interviewPagePath, refresh.promise);
     const { auth } = await mount();
     await startMutation(mutations[0]);
     expect(screen.getByText("Interview created.")).toBeInTheDocument();
     const refreshSignal = requests.at(-1).signal;
     const replacement = { ...interview, title: "Fresh account list" };
     plan(profilePath, identity(userB), { token: tokenB });
-    plan(interviewsPath, list(replacement), { token: tokenB });
+    plan(interviewPagePath, list(replacement), { token: tokenB });
     await act(async () => {
       localStorage.setItem("token", tokenB);
       await auth().completeLogin();

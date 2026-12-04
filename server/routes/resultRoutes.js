@@ -4,6 +4,7 @@ import InterviewResult from "../models/InterviewResult.js";
 import Interview from "../models/Interview.js";
 import Question from "../models/Question.js";
 import authMiddleware, { recheckAuthorization, sendAuthorizationError } from "../middleware/authMiddleware.js";
+import { pageMetadata, parsePaginatedQuery } from "../utils/pagination.js";
 
 const router = express.Router();
 router.use(authMiddleware);
@@ -76,7 +77,27 @@ router.post("/", async (req, res) => {
 
 router.get("/", async (req, res) => {
   try {
-    const results = await InterviewResult.find({ user: req.user.userId })
+    const queryStart = req.originalUrl.indexOf("?");
+    const rawQuery = queryStart === -1 ? "" : req.originalUrl.slice(queryStart + 1);
+    const pagination = rawQuery ? parsePaginatedQuery(rawQuery, ["page", "limit"])?.pagination : null;
+    if (rawQuery && !pagination) {
+      return res.status(400).json({ success: false, message: "Invalid result list parameters" });
+    }
+    const filter = { user: req.user.userId };
+    if (pagination) {
+      filter.$expr = { $eq: [{ $type: "$user" }, "objectId"] };
+      const { page, limit } = pagination;
+      const [results, totalRecords] = await Promise.all([
+        InterviewResult.find(filter)
+          .populate("interview", "title category difficulty")
+          .sort({ createdAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).exec(),
+        InterviewResult.countDocuments(filter).exec(),
+      ]);
+      return res.status(200).json({
+        success: true, count: results.length, results, pagination: pageMetadata(pagination, totalRecords),
+      });
+    }
+    const results = await InterviewResult.find(filter)
       .populate("interview", "title category difficulty")
       .sort({ createdAt: -1 });
     return res.status(200).json({ success: true, count: results.length, results });

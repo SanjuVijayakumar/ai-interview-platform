@@ -56,6 +56,10 @@ function deferred() {
 const routeResponses = {
   "/dashboard/stats": () => json({ totalInterviews: 1, completedInterviews: 0, pendingInterviews: 1, averageScore: null }),
   "/interviews": () => json({ success: true, interviews: [interview] }),
+  "/interviews?page=1&limit=25": () => json({
+    success: true, interviews: [interview], count: 1, totalInterviews: 1,
+    pagination: { page: 1, limit: 25, totalRecords: 1, totalPages: 1 },
+  }),
   "/interviews/interview-a": () => json({ success: true, interview }),
   "/interviews/interview-a/sessions/in-progress": () => json({ success: false, message: "No in-progress session found" }, 404),
   "/questions/interview-a": () => json({ success: true, questions: [] }),
@@ -489,7 +493,7 @@ describe("atomic production authentication", () => {
 describe("protected production routes and layout", () => {
   it.each([
     ["/dashboard", ["/dashboard/stats", "/interviews"]],
-    ["/interviews", ["/interviews"]],
+    ["/interviews", ["/interviews?page=1&limit=25"]],
     ["/interviews/interview-a", ["/interviews/interview-a", "/questions/interview-a", "/interviews/interview-a/sessions/in-progress"]],
     ["/mock-session/session-a", ["/mock-sessions/session-a"]],
     ["/results", ["/results"]],

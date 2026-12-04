@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import InterviewPracticeStatusBadge from "../components/InterviewPracticeStatusBadge.jsx";
-import { createInterview, deleteInterview, getInterviews, updateInterview } from "../services/interviewService.js";
+import { createInterview, deleteInterview, getInterviewPage, updateInterview } from "../services/interviewService.js";
 
 const blankForm = { title: "", category: "", difficulty: "Beginner", status: "scheduled" };
 const difficulties = ["Beginner", "Intermediate", "Advanced"];
 const statuses = ["scheduled", "in-progress", "completed"];
+const PAGE_LIMIT = 25;
+const MAX_PAGE = 1 + Math.floor(10_000 / PAGE_LIMIT);
+const paginationButton = "min-h-10 rounded-lg border theme-border px-3 text-sm font-semibold theme-text-primary theme-hover-surface focus-visible:outline-none focus-visible:ring-2 theme-focus-ring disabled:opacity-50";
 
 function formatDate(value) {
   if (!value || Number.isNaN(new Date(value).getTime())) return "Date unavailable";
@@ -50,7 +53,7 @@ function InterviewsPage() {
 }
 
 function InterviewsLifecycle({ capability }) {
-  const [interviews, setInterviews] = useState([]);
+  const [list, setList] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [search, setSearch] = useState("");
@@ -65,38 +68,45 @@ function InterviewsLifecycle({ capability }) {
   const [deleteError, setDeleteError] = useState("");
   const [formRecovery, setFormRecovery] = useState(false);
   const lifecycleRef = useRef(null);
+  const queryRef = useRef({ page: 1, limit: PAGE_LIMIT, search: "", difficulty: undefined });
+  const interviews = list?.interviews ?? [];
 
   useLayoutEffect(() => {
-    if (!capability) return;
-    const lifecycle = { controller: new AbortController(), list: null, saving: false, deleting: new Set() };
+    const lifecycle = { controller: new AbortController(), list: null, searchTimer: null, saving: false, deleting: new Set() };
     lifecycleRef.current = lifecycle;
     return () => {
       lifecycleRef.current = null;
       lifecycle.controller.abort();
       lifecycle.list?.abort();
+      clearTimeout(lifecycle.searchTimer);
     };
   }, [capability]);
 
   const isActive = useCallback((lifecycle) => (
-    !capability || Boolean(lifecycle && lifecycleRef.current === lifecycle &&
-      !lifecycle.controller.signal.aborted && isCurrentCapability(capability))
+    Boolean(lifecycle && lifecycleRef.current === lifecycle &&
+      !lifecycle.controller.signal.aborted && (!capability || isCurrentCapability(capability)))
   ), [capability]);
 
-  const loadInterviews = useCallback(async (afterMutation = false) => {
+  const loadInterviews = useCallback(async (afterMutation = false, changes = {}) => {
     const lifecycle = lifecycleRef.current;
-    if (!isActive(lifecycle)) return;
-    const read = capability ? new AbortController() : null;
-    if (read) {
-      lifecycle.list?.abort();
-      lifecycle.list = read;
-    }
-    const canApply = () => isActive(lifecycle) && (!read || (lifecycle.list === read && !read.signal.aborted));
+    if (!isActive(lifecycle) || lifecycle.searchTimer !== null) return;
+    const read = new AbortController();
+    lifecycle.list?.abort();
+    lifecycle.list = read;
+    queryRef.current = { ...queryRef.current, ...changes };
+    const canApply = () => isActive(lifecycle) && lifecycle.list === read && !read.signal.aborted;
     setLoading(true);
     setLoadError("");
     setDeleteError("");
     try {
-      const items = capability ? await getInterviews({ capability, signal: read.signal }) : await getInterviews();
-      if (canApply()) setInterviews(items);
+      const options = { ...(capability ? { capability } : {}), signal: read.signal };
+      let data = await getInterviewPage(queryRef.current, options);
+      while (canApply() && data.pagination.page > Math.max(1, data.pagination.totalPages)) {
+        // A deletion or filter-changing edit can remove the last record on a page.
+        queryRef.current = { ...queryRef.current, page: Math.max(1, data.pagination.totalPages) };
+        data = await getInterviewPage(queryRef.current, options);
+      }
+      if (canApply()) setList(data);
     } catch (error) {
       if (!canApply()) return;
       if (capability && ["unauthorized", "stale-session", "cancelled"].includes(error.category)) return;
@@ -114,14 +124,28 @@ function InterviewsLifecycle({ capability }) {
     return () => { active = false; };
   }, [loadInterviews]);
 
-  const filteredInterviews = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return interviews.filter((interview) => {
-      const matchesTitle = !query || interview.title?.toLowerCase().includes(query);
-      const matchesDifficulty = difficultyFilter === "all" || interview.difficulty === difficultyFilter;
-      return matchesTitle && matchesDifficulty;
-    });
-  }, [interviews, search, difficultyFilter]);
+  const changeSearch = (value) => {
+    setSearch(value);
+    const lifecycle = lifecycleRef.current;
+    if (!isActive(lifecycle)) return;
+    clearTimeout(lifecycle.searchTimer);
+    lifecycle.list?.abort();
+    setLoading(true);
+    setLoadError("");
+    lifecycle.searchTimer = setTimeout(() => {
+      lifecycle.searchTimer = null;
+      void loadInterviews(false, { search: value.trim(), page: 1 });
+    }, 300);
+  };
+
+  const changeDifficulty = (value) => {
+    const lifecycle = lifecycleRef.current;
+    if (!isActive(lifecycle)) return;
+    setDifficultyFilter(value);
+    clearTimeout(lifecycle.searchTimer);
+    lifecycle.searchTimer = null;
+    void loadInterviews(false, { difficulty: value === "all" ? undefined : value, search: search.trim(), page: 1 });
+  };
 
   const openCreate = () => {
     if (lifecycleRef.current?.saving) return;
@@ -191,7 +215,7 @@ function InterviewsLifecycle({ capability }) {
       if (!isActive(lifecycle)) return;
       setModalOpen(false);
       setNotice(editingInterview ? "Interview updated." : "Interview created.");
-      await loadInterviews(true);
+      await loadInterviews(true, editingInterview ? {} : { page: 1 });
     } catch (error) {
       if (!isActive(lifecycle)) return;
       if (capability) {
@@ -268,17 +292,22 @@ function InterviewsLifecycle({ capability }) {
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <p className="mb-1 text-sm font-medium theme-text-secondary">Total interviews</p>
-            <p className="mb-0 font-[Manrope,sans-serif] text-3xl font-bold tracking-tight theme-text-primary" aria-live="polite">{loading ? "…" : loadError ? "—" : interviews.length}</p>
+            <p className="mb-0 font-[Manrope,sans-serif] text-3xl font-bold tracking-tight theme-text-primary" aria-live="polite">{loading ? "…" : loadError ? "—" : list?.totalInterviews}</p>
+            {list && !loading && !loadError && (
+              <p className="mt-1 text-sm theme-text-secondary" aria-live="polite">
+                {list.pagination.totalRecords} matching {list.pagination.totalRecords === 1 ? "interview" : "interviews"}
+              </p>
+            )}
           </div>
           <div className="grid w-full gap-3 sm:max-w-xl sm:grid-cols-[minmax(0,1fr)_190px]">
             <label className="relative block">
               <span className="sr-only">Search interviews by title</span>
               <svg aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 theme-text-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></svg>
-              <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by title" className="h-11 w-full rounded-xl border theme-border theme-card-surface pl-10 pr-3 text-sm theme-text-primary outline-none transition placeholder:theme-text-muted theme-input-focus focus:ring-2 theme-input-focus" />
+              <input type="search" maxLength={100} value={search} onChange={(event) => changeSearch(event.target.value)} placeholder="Search by title" className="h-11 w-full rounded-xl border theme-border theme-card-surface pl-10 pr-3 text-sm theme-text-primary outline-none transition placeholder:theme-text-muted theme-input-focus focus:ring-2 theme-input-focus" />
             </label>
             <label>
               <span className="sr-only">Filter by difficulty</span>
-              <select value={difficultyFilter} onChange={(event) => setDifficultyFilter(event.target.value)} className="h-11 w-full rounded-xl border theme-border theme-card-surface px-3 text-sm theme-text-primary outline-none transition theme-input-focus focus:ring-2 theme-input-focus">
+              <select value={difficultyFilter} onChange={(event) => changeDifficulty(event.target.value)} className="h-11 w-full rounded-xl border theme-border theme-card-surface px-3 text-sm theme-text-primary outline-none transition theme-input-focus focus:ring-2 theme-input-focus">
                 <option value="all">All difficulties</option>
                 {difficulties.map((difficulty) => <option key={difficulty} value={difficulty}>{difficulty}</option>)}
               </select>
@@ -296,21 +325,21 @@ function InterviewsLifecycle({ capability }) {
         <section className="flex min-h-64 items-center justify-center gap-3 rounded-2xl border theme-border theme-card-surface text-sm theme-text-secondary" role="status">
           <span className="h-5 w-5 animate-spin rounded-full border-2 theme-border-highlight theme-spinner-active" />Loading your interviews…
         </section>
-      ) : interviews.length === 0 ? (
+      ) : list?.totalInterviews === 0 ? (
         <section className="rounded-2xl border theme-border theme-card-surface px-6 py-12 text-center shadow-sm sm:px-10">
           <span className="mx-auto mb-5 grid h-14 w-14 place-items-center rounded-2xl theme-accent-soft-surface theme-text-accent"><svg aria-hidden="true" className="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 11h18" /></svg></span>
           <h2 className="mb-2 font-[Manrope,sans-serif] text-xl font-bold theme-text-primary">Your practice starts here</h2>
           <p className="mx-auto mb-6 max-w-md text-sm leading-6 theme-text-secondary">Create your first interview to start building confidence for your next opportunity.</p>
           <button type="button" onClick={openCreate} className="rounded-xl theme-primary-button px-5 py-3 text-sm font-semibold theme-text-primary transition theme-hover-primary">Create your first interview</button>
         </section>
-      ) : filteredInterviews.length === 0 ? (
+      ) : interviews.length === 0 ? (
         <section className="rounded-2xl border theme-border theme-card-surface px-6 py-12 text-center shadow-sm">
           <h2 className="mb-2 font-[Manrope,sans-serif] text-lg font-bold theme-text-primary">No matching interviews</h2>
           <p className="mb-0 text-sm theme-text-secondary">Try another title or difficulty filter.</p>
         </section>
       ) : (
         <section className="grid grid-cols-1 gap-4 xl:grid-cols-2" aria-label="Interviews">
-          {filteredInterviews.map((interview) => (
+          {interviews.map((interview) => (
             <article key={interview._id} className="rounded-2xl border theme-border theme-card-surface p-5 shadow-sm transition-shadow hover:shadow-md sm:p-6">
               <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
                 <div className="min-w-0">
@@ -335,6 +364,22 @@ function InterviewsLifecycle({ capability }) {
             </article>
           ))}
         </section>
+      )}
+
+      {list?.pagination.totalPages > 1 && (
+        <nav aria-label="Interview pagination" className="flex flex-wrap items-center justify-center gap-3">
+          <button type="button" className={paginationButton} disabled={loading || list.pagination.page <= 1}
+            onClick={() => loadInterviews(false, { page: list.pagination.page - 1 })}>Previous page</button>
+          <span className="text-sm theme-text-secondary" aria-live="polite">
+            Page {list.pagination.page} of {list.pagination.totalPages}
+          </span>
+          <button type="button" className={paginationButton}
+            disabled={loading || list.pagination.page >= Math.min(list.pagination.totalPages, MAX_PAGE)}
+            onClick={() => loadInterviews(false, { page: list.pagination.page + 1 })}>Next page</button>
+          {list.pagination.page >= MAX_PAGE && list.pagination.totalPages > MAX_PAGE && (
+            <p className="basis-full text-center text-sm theme-text-secondary">Narrow your search to reach more interviews.</p>
+          )}
+        </nav>
       )}
 
       {modalOpen && (

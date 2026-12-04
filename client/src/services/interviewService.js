@@ -64,6 +64,27 @@ export async function getInterviews(options = {}) {
   return data.interviews;
 }
 
+export async function getInterviewPage({ page = 1, limit = 25, search, difficulty } = {}, options = {}) {
+  const params = new URLSearchParams({ page, limit });
+  if (search) params.set("search", search);
+  if (difficulty) params.set("difficulty", difficulty);
+  const path = `?${params}`;
+  const bound = Object.hasOwn(options, "capability");
+  const { data, status } = bound
+    ? await authenticatedRequest(options.capability, API_URL + path, { method: "GET", signal: options.signal })
+    : { data: await request(path, { signal: options.signal }) };
+  const { interviews, count, totalInterviews, pagination } = data ?? {};
+  if (data?.success !== true || !Array.isArray(interviews) || !interviews.every(hasInterviewIdentity) ||
+      count !== interviews.length || count > limit || pagination?.page !== page || pagination.limit !== limit ||
+      !Number.isSafeInteger(totalInterviews) || totalInterviews < 0 ||
+      !Number.isSafeInteger(pagination.totalRecords) || pagination.totalRecords < 0 ||
+      pagination.totalPages !== Math.ceil(pagination.totalRecords / limit)) {
+    if (bound) throw new AuthenticatedRequestError("malformed-response", status);
+    throw new Error("The interviews response was not in the expected format.");
+  }
+  return { interviews, count, totalInterviews, pagination };
+}
+
 export async function getInterviewById(interviewId, options = {}) {
   if (Object.hasOwn(options ?? {}, "capability")) {
     const { data, status } = await authenticatedRequest(
