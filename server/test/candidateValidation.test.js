@@ -16,7 +16,7 @@ const privateFields = [
   "rubricVersion", "rubricWeights", "referenceAnswerSnapshot", "referenceAnswerUsed",
 ];
 
-async function withApi(t) {
+async function withApi(t, { beforeResultWrite = async () => {} } = {}) {
   const previousSecret = process.env.JWT_SECRET;
   process.env.JWT_SECRET = secret;
   t.after(() => {
@@ -42,18 +42,24 @@ async function withApi(t) {
     }],
   };
   // Keep the production HTTP, validation, and serialization paths active.
+  const matchesResult = (filter) => Object.entries(filter).every(([key, value]) =>
+    value instanceof ObjectId ? value.equals(result[key]) : value === result[key]);
   t.mock.method(User.collection, "findOne", async ({ _id }) => user._id.equals(_id) ? user : null);
   t.mock.method(Interview.collection, "find", () => ({ toArray: async () => [interview] }));
-  t.mock.method(InterviewResult.collection, "findOne", async ({ _id, user: owner }) =>
-    result._id.equals(_id) && user._id.equals(owner) ? result : null);
+  t.mock.method(InterviewResult.collection, "findOne", async (filter) => matchesResult(filter) ? result : null);
   const interviewWrite = t.mock.method(Interview.collection, "findOneAndUpdate", async (_filter, { $set }) =>
     Object.assign(interview, $set));
-  const resultWrite = t.mock.method(InterviewResult.collection, "updateOne", async (_filter, { $set }) => {
+  const resultWrite = t.mock.method(InterviewResult.collection, "updateOne", async (filter, { $set }) => {
+    await beforeResultWrite();
+    if (!matchesResult(filter)) return { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
     result.answers[0].answerText = $set["answers.0.answerText"];
     return { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
   });
-  const sessionWrite = t.mock.method(InterviewResult.collection, "findOneAndUpdate", async (_filter, { $set }) => {
-    result.answers[0].answerText = $set["answers.$.answerText"];
+  const sessionWrite = t.mock.method(InterviewResult.collection, "findOneAndUpdate", async (filter, { $set }) => {
+    const { answers, ...sessionFilter } = filter;
+    if (!matchesResult(sessionFilter) || (answers && !result.answers[0].question.equals(answers.$elemMatch.question))) return null;
+    if ($set.status === "completed") Object.assign(result, $set);
+    else result.answers[0].answerText = $set["answers.$.answerText"];
     return result;
   });
   const ai = t.mock.fn(() => { throw new Error("Unexpected AI dispatch"); });
@@ -78,6 +84,48 @@ async function withApi(t) {
     },
   };
 }
+
+test("completion prevents a stale answer PATCH at the write boundary", async (t) => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const api = await withApi(t, { beforeResultWrite: () => {
+    entered.resolve();
+    return release.promise;
+  } });
+  const resultPath = `/results/${api.result._id}`;
+  const completePath = `/mock-sessions/${api.result._id}/complete`;
+  const patch = api.request("PATCH", resultPath, {
+    answers: [{ question: String(api.question), answerText: "Stale edit" }],
+  });
+  let snapshot;
+  try {
+    await Promise.race([entered.promise, patch.then(({ status }) => assert.fail(`PATCH finished before the write barrier: ${status}`))]);
+    const completed = await api.request("POST", completePath);
+    assert.equal(completed.status, 200);
+    assert.equal(completed.body.session.status, "completed");
+    snapshot = JSON.parse(JSON.stringify(api.result));
+    assert.equal(snapshot.answers[0].answerText, "Original answer");
+  } finally {
+    release.resolve();
+    await patch;
+  }
+  const conflict = {
+    status: 409, body: { success: false, message: "Completed interview results cannot be modified" },
+  };
+  assert.deepEqual(await patch, conflict);
+  assert.deepEqual(await api.request("PATCH", resultPath, {
+    answers: [{ question: String(api.question), answerText: "Late edit" }],
+  }), conflict);
+  assert.equal(api.resultWrite.mock.callCount(), 1);
+  const [writeFilter] = api.resultWrite.mock.calls[0].arguments;
+  assert.ok(api.user._id.equals(writeFilter.user));
+  assert.equal(writeFilter.status, "in-progress");
+  const replay = await api.request("POST", completePath);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.message, "Session already completed");
+  assert.equal(replay.body.session.completedAt, snapshot.completedAt);
+  assert.deepEqual(JSON.parse(JSON.stringify(api.result)), snapshot);
+});
 
 function assertNoInternals(body) {
   const serialized = JSON.stringify(body);

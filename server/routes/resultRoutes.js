@@ -123,7 +123,8 @@ router.patch("/:id", async (req, res) => {
     if (!hasOnlyKeys(req.body, ["answers"]) || !Array.isArray(req.body.answers) || req.body.answers.length === 0) {
       return res.status(400).json({ success: false, message: "Only a non-empty answers array may be updated" });
     }
-    const result = await InterviewResult.findOne({ _id: id, user: req.user.userId });
+    const owner = { _id: id, user: req.user.userId };
+    const result = await InterviewResult.findOne(owner);
     if (!result) return res.status(404).json({ success: false, message: "Interview result not found" });
     if (result.status === "completed") {
       return res.status(409).json({ success: false, message: "Completed interview results cannot be modified" });
@@ -147,7 +148,19 @@ router.patch("/:id", async (req, res) => {
       if (requested.has(String(answer.question))) answer.answerText = requested.get(String(answer.question));
     }
     await recheckAuthorization(req);
-    await result.save();
+    // Add write-time conditions while retaining document validation and array version checks.
+    result.$where = { user: new mongoose.Types.ObjectId(req.user.userId), status: "in-progress" };
+    try {
+      await result.save();
+    } catch (error) {
+      if (!(error instanceof mongoose.Error.DocumentNotFoundError || error instanceof mongoose.Error.VersionError)) throw error;
+      const current = await InterviewResult.findOne(owner).select("status");
+      if (!current) return res.status(404).json({ success: false, message: "Interview result not found" });
+      const message = current.status === "completed"
+        ? "Completed interview results cannot be modified"
+        : "Interview result changed before it could be updated";
+      return res.status(409).json({ success: false, message });
+    }
     await result.populate("interview", "title category difficulty");
     return res.status(200).json({ success: true, message: "Interview result updated successfully", result });
   } catch (error) {
