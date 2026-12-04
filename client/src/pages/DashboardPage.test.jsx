@@ -8,7 +8,7 @@ import ProtectedSessionBoundary from "../components/auth/ProtectedSessionBoundar
 import { AuthProvider, useAuth } from "../contexts/AuthContext.jsx";
 import { logoutUser } from "../services/authService.js";
 import { getDashboardStats } from "../services/dashboardService.js";
-import { getInterviews } from "../services/interviewService.js";
+import { getInterviewPage } from "../services/interviewService.js";
 
 vi.mock("../services/authService.js", async (importOriginal) => {
   const actual = await importOriginal();
@@ -20,7 +20,7 @@ vi.mock("../services/dashboardService.js", async (importOriginal) => {
 });
 vi.mock("../services/interviewService.js", async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, getInterviews: vi.fn(actual.getInterviews) };
+  return { ...actual, getInterviewPage: vi.fn(actual.getInterviewPage) };
 });
 
 const defaultStats = {
@@ -80,7 +80,7 @@ describe("DashboardPage", () => {
   beforeEach(() => {
     logoutUser.mockImplementation(() => {});
     getDashboardStats.mockResolvedValue(defaultStats);
-    getInterviews.mockResolvedValue([]);
+    getInterviewPage.mockResolvedValue({ interviews: [] });
   });
 
   it("renders backend statistics and preserves recent-interview sorting", async () => {
@@ -90,15 +90,18 @@ describe("DashboardPage", () => {
       pendingInterviews: 6,
       averageScore: 87.56,
     });
-    getInterviews.mockResolvedValue([
+    getInterviewPage.mockResolvedValue({ interviews: [
       makeInterview("older", "Older session", "2026-10-01T10:00:00.000Z", "scheduled", "completed"),
       makeInterview("newest", "Newest session", "2026-11-01T10:00:00.000Z", "completed", "scheduled"),
       makeInterview("middle", "Middle session", "2026-10-15T10:00:00.000Z", "scheduled", "in-progress"),
-    ]);
+      makeInterview("old", "Old session", "2026-09-01T10:00:00.000Z"),
+      makeInterview("oldest", "Oldest session", "2026-08-01T10:00:00.000Z"),
+    ], totalInterviews: 27 });
 
     renderDashboard();
 
     expect(await screen.findByText("Newest session")).toBeInTheDocument();
+    expect(getInterviewPage).toHaveBeenCalledExactlyOnceWith({ page: 1, limit: 5 }, undefined);
     expect(cardValue("Total interviews")).toHaveTextContent("8");
     expect(cardValue("Completed interviews")).toHaveTextContent("2");
     expect(cardValue("Pending interviews")).toHaveTextContent("6");
@@ -108,7 +111,7 @@ describe("DashboardPage", () => {
       .closest("section")
       .querySelectorAll("article h3");
     expect([...recentTitles].map((heading) => heading.textContent)).toEqual([
-      "Newest session", "Middle session", "Older session",
+      "Newest session", "Middle session", "Older session", "Old session", "Oldest session",
     ]);
     expect(screen.getByLabelText("Practice status: Scheduled")).toBeInTheDocument();
     expect(screen.getByLabelText("Practice status: In Progress")).toBeInTheDocument();
@@ -121,9 +124,9 @@ describe("DashboardPage", () => {
     { practiceStatus: undefined, storedStatus: "completed" },
     { practiceStatus: "unknown", storedStatus: "in-progress" },
   ])("does not present stored status as practice progress when practiceStatus is $practiceStatus", async ({ practiceStatus, storedStatus }) => {
-    getInterviews.mockResolvedValue([
+    getInterviewPage.mockResolvedValue({ interviews: [
       makeInterview("unknown", "Unverified practice status", "2026-11-01T10:00:00.000Z", storedStatus, practiceStatus),
-    ]);
+    ] });
     renderDashboard();
 
     expect(await screen.findByText("Unverified practice status")).toBeInTheDocument();
@@ -147,9 +150,9 @@ describe("DashboardPage", () => {
   it("shows statistics loading independently while recent interviews load", async () => {
     const pendingStats = deferred();
     getDashboardStats.mockReturnValue(pendingStats.promise);
-    getInterviews.mockResolvedValue([
+    getInterviewPage.mockResolvedValue({ interviews: [
       makeInterview("recent", "Available recent interview", "2026-11-01T10:00:00.000Z"),
-    ]);
+    ] });
     renderDashboard();
 
     expect(await screen.findByText("Available recent interview")).toBeInTheDocument();
@@ -164,9 +167,9 @@ describe("DashboardPage", () => {
     getDashboardStats
       .mockRejectedValueOnce(new Error("Statistics unavailable"))
       .mockResolvedValueOnce(defaultStats);
-    getInterviews.mockResolvedValue([
+    getInterviewPage.mockResolvedValue({ interviews: [
       makeInterview("recent", "Recent interview remains visible", "2026-11-01T10:00:00.000Z"),
-    ]);
+    ] });
     renderDashboard();
 
     expect(await screen.findByText("Statistics unavailable")).toBeInTheDocument();
@@ -176,16 +179,16 @@ describe("DashboardPage", () => {
 
     await waitFor(() => expect(cardValue("Total interviews")).toHaveTextContent("4"));
     expect(getDashboardStats).toHaveBeenCalledTimes(2);
-    expect(getInterviews).toHaveBeenCalledTimes(1);
+    expect(getInterviewPage).toHaveBeenCalledTimes(1);
   });
 
   it("shows a recent-interviews error without hiding statistics and retries only interviews", async () => {
     const user = userEvent.setup();
-    getInterviews
+    getInterviewPage
       .mockRejectedValueOnce(new Error("Interview history unavailable"))
-      .mockResolvedValueOnce([
+      .mockResolvedValueOnce({ interviews: [
         makeInterview("recent", "Interview history recovered", "2026-11-01T10:00:00.000Z"),
-      ]);
+      ] });
     renderDashboard();
 
     expect(await screen.findByText("Interview history unavailable")).toBeInTheDocument();
@@ -193,22 +196,22 @@ describe("DashboardPage", () => {
     await user.click(screen.getByRole("button", { name: "Reload interviews" }));
 
     expect(await screen.findByText("Interview history recovered")).toBeInTheDocument();
-    expect(getInterviews).toHaveBeenCalledTimes(2);
+    expect(getInterviewPage).toHaveBeenCalledTimes(2);
     expect(getDashboardStats).toHaveBeenCalledTimes(1);
   });
 
   it("refreshes practice status after returning from a completed mock session without changing statistics", async () => {
     const user = userEvent.setup();
     let interviewRequest = 0;
-    getInterviews.mockImplementation(async () => {
+    getInterviewPage.mockImplementation(async () => {
       interviewRequest += 1;
-      return [makeInterview(
+      return { interviews: [makeInterview(
         "practice",
         "Practice interview",
         "2026-11-01T10:00:00.000Z",
         "scheduled",
         interviewRequest === 1 ? "in-progress" : "completed",
-      )];
+      )] };
     });
     const { router } = renderDashboard();
 
@@ -217,7 +220,7 @@ describe("DashboardPage", () => {
     await user.click(screen.getByRole("link", { name: "Return to Dashboard" }));
 
     expect(await screen.findByLabelText("Practice status: Completed")).toBeInTheDocument();
-    expect(getInterviews).toHaveBeenCalledTimes(2);
+    expect(getInterviewPage).toHaveBeenCalledTimes(2);
     expect(cardValue("Completed interviews")).toHaveTextContent("2");
     expect(cardValue("Average score")).toHaveTextContent("87.6");
     expect(getDashboardStats).toHaveBeenCalledTimes(2);
@@ -234,7 +237,7 @@ describe("DashboardPage", () => {
 
 const api = "http://localhost:5000/api";
 const statsPath = "/dashboard/stats";
-const listPath = "/interviews";
+const listPath = "/interviews?page=1&limit=5";
 const profilePath = "/auth/profile";
 const tokenA = "synthetic-dashboard-token-a";
 const tokenB = "synthetic-dashboard-token-b";
@@ -248,7 +251,10 @@ function json(body, status = 200) {
 }
 
 function interviewList(...interviews) {
-  return json({ success: true, count: interviews.length, interviews });
+  return json({
+    success: true, count: interviews.length, interviews, totalInterviews: interviews.length,
+    pagination: { page: 1, limit: 5, totalRecords: interviews.length, totalPages: Math.ceil(interviews.length / 5) },
+  });
 }
 
 function recentInterview(title) {
@@ -315,9 +321,9 @@ describe("CapabilityBoundDashboardPage", () => {
     };
     const { router } = await mount(capability);
     const [{ signal: statsSignal }] = getDashboardStats.mock.lastCall;
-    const [{ signal: listSignal }] = getInterviews.mock.lastCall;
+    const [, { signal: listSignal }] = getInterviewPage.mock.lastCall;
     expect(getDashboardStats).toHaveBeenCalledExactlyOnceWith({ capability, signal: statsSignal });
-    expect(getInterviews).toHaveBeenCalledExactlyOnceWith({ capability, signal: listSignal });
+    expect(getInterviewPage).toHaveBeenCalledExactlyOnceWith({ page: 1, limit: 5 }, { capability, signal: listSignal });
     expect(capability.fetch.mock.calls).toEqual([
       [api + statsPath, { method: "GET", signal: statsSignal }],
       [api + listPath, { method: "GET", signal: listSignal }],
@@ -348,7 +354,7 @@ describe("CapabilityBoundDashboardPage", () => {
     await mount(capability);
     expect(screen.getByRole("alert")).toHaveTextContent("Your dashboard session is unavailable.");
     expect(getDashboardStats).not.toHaveBeenCalled();
-    expect(getInterviews).not.toHaveBeenCalled();
+    expect(getInterviewPage).not.toHaveBeenCalled();
     if (capability?.fetch) expect(capability.fetch).not.toHaveBeenCalled();
   });
 

@@ -96,6 +96,23 @@ export async function getInterviewResults(options = {}) {
   return Array.isArray(data.results) ? data.results : [];
 }
 
+export async function getResultPage({ page = 1, limit = 25 } = {}, options = {}) {
+  const path = `/results?${new URLSearchParams({ page, limit })}`;
+  const bound = Object.hasOwn(options, "capability");
+  const { data, status } = bound
+    ? await requestWithCapability(path, options)
+    : { data: await request(path, { signal: options.signal }) };
+  const { results, count, pagination } = data ?? {};
+  if (data?.success !== true || !Array.isArray(results) || !results.every(isResult) ||
+      count !== results.length || count > limit || pagination?.page !== page || pagination.limit !== limit ||
+      !Number.isSafeInteger(pagination.totalRecords) || pagination.totalRecords < 0 ||
+      pagination.totalPages !== Math.ceil(pagination.totalRecords / limit)) {
+    if (bound) throw new AuthenticatedRequestError("malformed-response", status);
+    throw new Error("The results response was not in the expected format.");
+  }
+  return { results, count, pagination };
+}
+
 export async function getInterviewResult(resultId, options = {}) {
   if (Object.hasOwn(options ?? {}, "capability")) {
     const { data, status } = await requestWithCapability(`/results/${safePathSegment(resultId)}`, options);

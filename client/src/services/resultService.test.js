@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getEvaluationStatus, getInterviewResult, getInterviewResults, requestEvaluation } from "./resultService.js";
+import { getEvaluationStatus, getInterviewResult, getInterviewResults, getResultPage, requestEvaluation } from "./resultService.js";
 import { AuthenticatedRequestError } from "./authenticatedRequest.js";
 
 function jsonResponse(data, { ok = true, status = 200 } = {}) {
@@ -145,6 +145,26 @@ describe("capability-bound result operations", () => {
     } finally {
       readStorage.mockRestore();
     }
+  });
+
+  it("requests a bounded page and rejects missing or inconsistent pagination metadata", async () => {
+    const { capability, transport } = controlledCapability();
+    const { signal } = new AbortController();
+    const page = {
+      count: 1, results: [unevaluated],
+      pagination: { page: 2, limit: 25, totalRecords: 26, totalPages: 2 },
+    };
+    transport.mockResolvedValueOnce(jsonResponse({ success: true, ...page }))
+      .mockResolvedValueOnce(jsonResponse({ success: true, results: [unevaluated] }))
+      .mockResolvedValueOnce(jsonResponse({ success: true, ...page, count: 2 }));
+    await expect(getResultPage({ page: 2 }, { capability, signal })).resolves.toEqual(page);
+    expect(transport).toHaveBeenCalledExactlyOnceWith(baseUrl + "/results?page=2&limit=25", {
+      method: "GET", signal, headers: new Headers({ Authorization: "Bearer synthetic-result-token" }),
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(getResultPage({ page: 2 }, { capability })).rejects.toMatchObject({ category: "malformed-response" });
+    }
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([

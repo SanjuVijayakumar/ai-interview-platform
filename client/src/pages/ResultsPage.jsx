@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { getInterviewResults } from "../services/resultService.js";
+import { getResultPage } from "../services/resultService.js";
 import { logoutUser } from "../services/authService.js";
 
 const statusLabels = {
@@ -9,6 +9,9 @@ const statusLabels = {
   completed: "Evaluation ready",
   failed: "Evaluation needs a retry",
 };
+const PAGE_LIMIT = 25;
+const MAX_PAGE = 1 + Math.floor(10_000 / PAGE_LIMIT);
+const paginationButton = "min-h-10 rounded-lg border theme-border px-3 text-sm font-semibold theme-text-primary theme-hover-surface focus-visible:outline-none focus-visible:ring-2 theme-focus-ring disabled:opacity-50";
 
 function formatDate(value) {
   if (!value) return "Date unavailable";
@@ -43,7 +46,8 @@ function ResultsPage() {
 
 function ResultsLifecycle({ capability }) {
   const navigate = useNavigate();
-  const [results, setResults] = useState([]);
+  const [list, setList] = useState(null);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
@@ -53,11 +57,18 @@ function ResultsLifecycle({ capability }) {
     const isActive = () => !controller.signal.aborted && (!capability || isCurrentResultCapability(capability));
     async function loadResults() {
       if (!isActive()) return;
+      let movedPage = false;
       try {
-        const items = capability
-          ? await getInterviewResults({ capability, signal: controller.signal })
-          : await getInterviewResults();
-        if (isActive()) setResults(items);
+        const options = { ...(capability ? { capability } : {}), signal: controller.signal };
+        const data = await getResultPage({ page, limit: PAGE_LIMIT }, options);
+        if (!isActive()) return;
+        const lastPage = Math.max(1, data.pagination.totalPages);
+        if (!data.count && page > lastPage) {
+          movedPage = true;
+          setPage(lastPage);
+          return;
+        }
+        setList(data);
       } catch (requestError) {
         if (!isActive()) return;
         if (capability) {
@@ -75,18 +86,24 @@ function ResultsLifecycle({ capability }) {
         }
         setError(requestError.message || "Your results could not be loaded.");
       } finally {
-        if (isActive()) setLoading(false);
+        if (isActive() && !movedPage) setLoading(false);
       }
     }
     queueMicrotask(loadResults);
     return () => controller.abort();
-  }, [capability, navigate, reload]);
+  }, [capability, navigate, page, reload]);
 
   const retryLoading = () => {
     setLoading(true);
     setError("");
     setReload((count) => count + 1);
   };
+  const goToPage = (nextPage) => {
+    setLoading(true);
+    setError("");
+    setPage(nextPage);
+  };
+  const results = list?.results ?? [];
 
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6 sm:space-y-8">
@@ -95,6 +112,11 @@ function ResultsLifecycle({ capability }) {
           <p className="mb-2 text-xs font-bold uppercase tracking-[0.16em] theme-text-accent">YOUR PROGRESS</p>
           <h1 className="mb-2 font-[Manrope,sans-serif] text-2xl font-bold tracking-tight theme-text-primary sm:text-3xl">Interview Results</h1>
           <p className="mb-0 max-w-2xl text-sm leading-6 theme-text-secondary">Review completed practice sessions and their saved AI evaluations.</p>
+          {list && !loading && !error && (
+            <p className="mt-2 text-sm theme-text-secondary" aria-live="polite">
+              {list.pagination.totalRecords} {list.pagination.totalRecords === 1 ? "result" : "results"}
+            </p>
+          )}
         </div>
         <Link to="/interviews" className="inline-flex min-h-11 w-fit items-center justify-center rounded-xl border theme-border theme-card-surface px-4 py-2.5 text-sm font-semibold theme-text-primary transition theme-hover-surface focus-visible:outline-none focus-visible:ring-2 theme-focus-ring">Browse interviews</Link>
       </header>
@@ -140,6 +162,21 @@ function ResultsLifecycle({ capability }) {
             );
           })}
         </section>
+      )}
+      {list?.pagination.totalPages > 1 && (
+        <nav aria-label="Result pagination" className="flex flex-wrap items-center justify-center gap-3">
+          <button type="button" className={paginationButton} disabled={loading || page <= 1}
+            onClick={() => goToPage(page - 1)}>Previous page</button>
+          <span className="text-sm theme-text-secondary" aria-live="polite">
+            Page {page} of {list.pagination.totalPages}
+          </span>
+          <button type="button" className={paginationButton}
+            disabled={loading || page >= Math.min(list.pagination.totalPages, MAX_PAGE)}
+            onClick={() => goToPage(page + 1)}>Next page</button>
+          {page >= MAX_PAGE && list.pagination.totalPages > MAX_PAGE && (
+            <p className="basis-full text-center text-sm theme-text-secondary">You’ve reached the last available page.</p>
+          )}
+        </nav>
       )}
     </div>
   );

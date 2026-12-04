@@ -4,7 +4,12 @@ import InterviewPracticeStatusBadge from "../components/InterviewPracticeStatusB
 import { logoutUser } from "../services/authService.js";
 import { AuthenticatedRequestError } from "../services/authenticatedRequest.js";
 import { getDashboardStats } from "../services/dashboardService.js";
-import { getInterviews } from "../services/interviewService.js";
+import { getInterviewPage } from "../services/interviewService.js";
+
+async function getRecentInterviews(options) {
+  const { interviews } = await getInterviewPage({ page: 1, limit: 5 }, options);
+  return interviews;
+}
 
 const statDefinitions = [
   {
@@ -91,7 +96,7 @@ function DashboardPage({ user }) {
       setInterviewsLoading(true);
       setInterviewsError("");
       try {
-        const items = await getInterviews();
+        const items = await getRecentInterviews();
         if (active) setInterviews(items);
       } catch (requestError) {
         if (!active) return;
@@ -179,7 +184,7 @@ function CapabilityDashboardLifecycle({ capability, user }) {
     getDashboardStats, capability, null, "We couldn't load your dashboard statistics. Please try again.",
   );
   const interviews = useDashboardRead(
-    getInterviews, capability, [], "We couldn't load your interviews. Please try again.",
+    getRecentInterviews, capability, [], "We couldn't load your interviews. Please try again.",
   );
 
   return (

@@ -56,6 +56,10 @@ function deferred() {
 const routeResponses = {
   "/dashboard/stats": () => json({ totalInterviews: 1, completedInterviews: 0, pendingInterviews: 1, averageScore: null }),
   "/interviews": () => json({ success: true, interviews: [interview] }),
+  "/interviews?page=1&limit=5": () => json({
+    success: true, interviews: [interview], count: 1, totalInterviews: 1,
+    pagination: { page: 1, limit: 5, totalRecords: 1, totalPages: 1 },
+  }),
   "/interviews?page=1&limit=25": () => json({
     success: true, interviews: [interview], count: 1, totalInterviews: 1,
     pagination: { page: 1, limit: 25, totalRecords: 1, totalPages: 1 },
@@ -65,6 +69,10 @@ const routeResponses = {
   "/questions/interview-a": () => json({ success: true, questions: [] }),
   "/mock-sessions/session-a": () => json({ success: true, session }),
   "/results": () => json({ success: true, results: [result] }),
+  "/results?page=1&limit=25": () => json({
+    success: true, results: [result], count: 1,
+    pagination: { page: 1, limit: 25, totalRecords: 1, totalPages: 1 },
+  }),
   "/results/session-a": () => json({ success: true, result }),
   "/mock-sessions/session-a/evaluation": () => json({ success: true, status: "not-requested", attemptCount: 0 }),
 };
@@ -492,11 +500,11 @@ describe("atomic production authentication", () => {
 
 describe("protected production routes and layout", () => {
   it.each([
-    ["/dashboard", ["/dashboard/stats", "/interviews"]],
+    ["/dashboard", ["/dashboard/stats", "/interviews?page=1&limit=5"]],
     ["/interviews", ["/interviews?page=1&limit=25"]],
     ["/interviews/interview-a", ["/interviews/interview-a", "/questions/interview-a", "/interviews/interview-a/sessions/in-progress"]],
     ["/mock-session/session-a", ["/mock-sessions/session-a"]],
-    ["/results", ["/results"]],
+    ["/results", ["/results?page=1&limit=25"]],
     ["/results/session-a", ["/results/session-a", "/mock-sessions/session-a/evaluation"]],
     ["/profile", ["/auth/profile"]],
   ])("opens %s using only capability-bound resource requests", async (path, resources) => {
