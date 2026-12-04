@@ -9,7 +9,6 @@ import ProtectedSessionBoundary from "../components/auth/ProtectedSessionBoundar
 import { AuthProvider, useAuth } from "../contexts/AuthContext.jsx";
 
 vi.mock("../services/resultService.js", () => ({
-  getInterviewResults: vi.fn(),
   getInterviewResult: vi.fn(),
   getEvaluationStatus: vi.fn(),
   requestEvaluation: vi.fn(),

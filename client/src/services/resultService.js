@@ -84,18 +84,6 @@ async function requestWithCapability(path, { capability, signal }, requestOption
   return { data, status };
 }
 
-export async function getInterviewResults(options = {}) {
-  if (Object.hasOwn(options ?? {}, "capability")) {
-    const { data, status } = await requestWithCapability("/results", options);
-    if (!Array.isArray(data.results) || !data.results.every(isResult)) {
-      throw new AuthenticatedRequestError("malformed-response", status);
-    }
-    return data.results;
-  }
-  const data = await request("/results");
-  return Array.isArray(data.results) ? data.results : [];
-}
-
 export async function getResultPage({ page = 1, limit = 25 } = {}, options = {}) {
   const path = `/results?${new URLSearchParams({ page, limit })}`;
   const bound = Object.hasOwn(options, "capability");

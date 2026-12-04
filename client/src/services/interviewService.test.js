@@ -5,7 +5,6 @@ import {
   deleteInterview,
   getInterviewById,
   getInterviewPage,
-  getInterviews,
   updateInterview,
 } from "./interviewService.js";
 
@@ -26,9 +25,19 @@ const interview = {
   __v: 0,
 };
 const list = { success: true, count: 1, interviews: [interview] };
+const paginatedUrl = url + "?page=1&limit=25";
+const firstPage = {
+  interviews: [interview], count: 1, totalInterviews: 1,
+  pagination: { page: 1, limit: 25, totalRecords: 1, totalPages: 1 },
+};
+const emptyPage = {
+  interviews: [], count: 0, totalInterviews: 0,
+  pagination: { ...firstPage.pagination, totalRecords: 0, totalPages: 0 },
+};
+const readPage = (options) => getInterviewPage({}, options);
 const detail = { success: true, interview };
 const reads = [
-  { name: "list", read: getInterviews, destination: url, body: list, value: [interview] },
+  { name: "page", read: readPage, destination: paginatedUrl, body: { success: true, ...firstPage }, value: firstPage },
   {
     name: "detail",
     read: (options) => getInterviewById(id, options),
@@ -87,19 +96,20 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe.each(reads)("legacy interview $name", ({ read, destination, body, value }) => {
+describe.each(reads)("stored-token interview $name", ({ name, read, destination, body, value }) => {
+  const requestOptions = name === "page" ? { headers: bearer, signal: undefined } : { headers: bearer };
   it("uses the stored bearer and implicit GET and extracts the original response", async () => {
     fetch.mockResolvedValue(response(body));
     await expect(read()).resolves.toEqual(value);
     expect(Storage.prototype.getItem).toHaveBeenCalledExactlyOnceWith("token");
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(destination, { headers: bearer });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(destination, requestOptions);
   });
 
   it("uses legacy authentication when capability is inherited", async () => {
     const inherited = { fetch: vi.fn(), isCurrent: () => true };
     fetch.mockResolvedValue(response(body));
     await expect(read(Object.create({ capability: inherited }))).resolves.toEqual(value);
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(destination, { headers: bearer });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(destination, requestOptions);
     expect(inherited.fetch).not.toHaveBeenCalled();
   });
 
@@ -123,10 +133,10 @@ describe.each(reads)("legacy interview $name", ({ read, destination, body, value
   });
 });
 
-it("preserves the legacy list validation and empty-list behavior", async () => {
-  fetch.mockResolvedValueOnce(response({ interviews: [] })).mockResolvedValueOnce(response({}));
-  await expect(getInterviews()).resolves.toEqual([]);
-  await expectLegacyError(getInterviews(), "The interviews response was not in the expected format.");
+it("validates bounded lists for the stored-token path and preserves empty pages", async () => {
+  fetch.mockResolvedValueOnce(response({ success: true, ...emptyPage })).mockResolvedValueOnce(response({}));
+  await expect(readPage()).resolves.toEqual(emptyPage);
+  await expectLegacyError(readPage(), "The interviews response was not in the expected format.");
 });
 
 it("encodes paginated search and validates the response through the supplied capability", async () => {
@@ -263,10 +273,10 @@ describe.each(reads)("capability interview $name", ({ read, destination, body, v
 });
 
 it.each([
-  ["list", getInterviews, [interview]],
-  ["list", getInterviews, { success: true }],
-  ["list", getInterviews, { success: true, interviews: {} }],
-  ["list", getInterviews, { success: true, interviews: [interview, { title: "Missing ID" }] }],
+  ["page", readPage, [interview]],
+  ["page", readPage, { success: true }],
+  ["page", readPage, { success: true, ...firstPage, interviews: {} }],
+  ["page", readPage, { success: true, ...firstPage, interviews: [{ title: "Missing ID" }] }],
   ["detail", reads[1].read, interview],
   ["detail", reads[1].read, { success: true }],
   ["detail", reads[1].read, { success: true, interview: [interview] }],
@@ -281,10 +291,10 @@ it.each([
 it("preserves an empty capability list without requiring a signal", async () => {
   const capability = {
     isCurrent: () => true,
-    fetch: vi.fn().mockResolvedValue(response({ success: true, count: 0, interviews: [] })),
+    fetch: vi.fn().mockResolvedValue(response({ success: true, ...emptyPage })),
   };
-  await expect(getInterviews({ capability })).resolves.toEqual([]);
-  expect(capability.fetch).toHaveBeenCalledExactlyOnceWith(url, { method: "GET", signal: undefined });
+  await expect(readPage({ capability })).resolves.toEqual(emptyPage);
+  expect(capability.fetch).toHaveBeenCalledExactlyOnceWith(paginatedUrl, { method: "GET", signal: undefined });
   expect(fetch).not.toHaveBeenCalled();
   expect(Storage.prototype.getItem).not.toHaveBeenCalled();
 });

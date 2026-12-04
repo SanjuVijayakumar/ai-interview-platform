@@ -257,6 +257,7 @@ test("failed evaluations require explicit retry and retry claims only failed res
 
 test("result collection and individual HTTP responses sanitize previously persisted metadata", async (t) => {
   const oldFind = InterviewResult.find;
+  const oldCount = InterviewResult.countDocuments;
   const oldFindOne = InterviewResult.findOne;
   const oldUserFindById = User.findById;
   const oldSecret = process.env.JWT_SECRET;
@@ -268,8 +269,16 @@ test("result collection and individual HTTP responses sanitize previously persis
     overallScore: 80, performanceRating: "strong", answers: [{ question: questionId, questionText: "Question", answerText: "Answer",
       referenceAnswerSnapshot: "private snapshot", referenceAnswerUsed: "private used reference", answerScore: 80 }],
   });
-  const query = (value) => ({ populate() { return this; }, sort() { return this; }, then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); } });
+  const query = (value) => ({
+    populate() { return this; },
+    sort() { return this; },
+    skip() { return this; },
+    limit() { return this; },
+    exec: async () => value,
+    then(resolve, reject) { return Promise.resolve(value).then(resolve, reject); },
+  });
   InterviewResult.find = () => query([persisted]);
+  InterviewResult.countDocuments = () => query(1);
   InterviewResult.findOne = () => query(persisted);
   User.findById = (userId) => ({
     select() {
@@ -290,6 +299,7 @@ test("result collection and individual HTTP responses sanitize previously persis
   t.after(async () => {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     InterviewResult.find = oldFind;
+    InterviewResult.countDocuments = oldCount;
     InterviewResult.findOne = oldFindOne;
     User.findById = oldUserFindById;
     if (oldSecret === undefined) delete process.env.JWT_SECRET;

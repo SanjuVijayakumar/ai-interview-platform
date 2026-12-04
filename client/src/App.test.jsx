@@ -55,7 +55,6 @@ function deferred() {
 
 const routeResponses = {
   "/dashboard/stats": () => json({ totalInterviews: 1, completedInterviews: 0, pendingInterviews: 1, averageScore: null }),
-  "/interviews": () => json({ success: true, interviews: [interview] }),
   "/interviews?page=1&limit=5": () => json({
     success: true, interviews: [interview], count: 1, totalInterviews: 1,
     pagination: { page: 1, limit: 5, totalRecords: 1, totalPages: 1 },
@@ -68,7 +67,6 @@ const routeResponses = {
   "/interviews/interview-a/sessions/in-progress": () => json({ success: false, message: "No in-progress session found" }, 404),
   "/questions/interview-a": () => json({ success: true, questions: [] }),
   "/mock-sessions/session-a": () => json({ success: true, session }),
-  "/results": () => json({ success: true, results: [result] }),
   "/results?page=1&limit=25": () => json({
     success: true, results: [result], count: 1,
     pagination: { page: 1, limit: 25, totalRecords: 1, totalPages: 1 },

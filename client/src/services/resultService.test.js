@@ -1,9 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getEvaluationStatus, getInterviewResult, getInterviewResults, getResultPage, requestEvaluation } from "./resultService.js";
+import { getEvaluationStatus, getInterviewResult, getResultPage, requestEvaluation } from "./resultService.js";
 import { AuthenticatedRequestError } from "./authenticatedRequest.js";
 
 function jsonResponse(data, { ok = true, status = 200 } = {}) {
   return { ok, status, text: async () => JSON.stringify(data) };
+}
+
+const historyPath = "/results?page=1&limit=25";
+const readPage = (options) => getResultPage({}, options);
+function resultPage(results) {
+  return {
+    results, count: results.length,
+    pagination: { page: 1, limit: 25, totalRecords: results.length, totalPages: results.length ? 1 : 0 },
+  };
 }
 
 beforeEach(() => {
@@ -34,20 +43,20 @@ describe("resultService", () => {
   });
 
   it("loads persisted result history and individual evaluation status", async () => {
-    const savedResult = { _id: "result-id", status: "completed" };
+    const savedResult = { _id: "result-id", status: "completed", answers: [] };
     fetch
-      .mockResolvedValueOnce(jsonResponse({ results: [savedResult] }))
+      .mockResolvedValueOnce(jsonResponse({ success: true, ...resultPage([savedResult]) }))
       .mockResolvedValueOnce(jsonResponse({ result: savedResult }))
       .mockResolvedValueOnce(jsonResponse({ status: "completed", evaluation: { overallScore: 88 } }));
 
-    await expect(getInterviewResults()).resolves.toEqual([savedResult]);
+    await expect(readPage()).resolves.toEqual(resultPage([savedResult]));
     await expect(getInterviewResult("result-id")).resolves.toEqual(savedResult);
     await expect(getEvaluationStatus("result-id")).resolves.toMatchObject({ status: "completed", evaluation: { overallScore: 88 } });
   });
 
   it("preserves unauthorized response details for the page to handle", async () => {
     fetch.mockResolvedValue(jsonResponse({ success: false, message: "Access denied" }, { ok: false, status: 401 }));
-    await expect(getInterviewResults()).rejects.toMatchObject({ status: 401, message: "Access denied" });
+    await expect(readPage()).rejects.toMatchObject({ status: 401, message: "Access denied" });
   });
 });
 
@@ -77,7 +86,7 @@ const failed = {
 };
 
 const operations = [
-  ["history", "/results", (options) => getInterviewResults(options)],
+  ["history", historyPath, readPage],
   ["detail", resultPath, (options) => getInterviewResult(resultId, options)],
   ["status", evaluationPath, (options) => getEvaluationStatus(resultId, options)],
   ["submission", evaluationPath, (options) => requestEvaluation(resultId, false, options)],
@@ -105,19 +114,17 @@ function deferred() {
 describe("legacy compatibility", () => {
   it.each(operations)("uses the existing %s endpoint with an inherited capability", async (name, path, call) => {
     const inherited = controlledCapability().capability;
-    fetch.mockResolvedValue(jsonResponse({ results: [], result: unevaluated, ...pending }));
+    fetch.mockResolvedValue(jsonResponse({ ...resultPage([]), result: unevaluated, ...pending }));
     await call(Object.create({ capability: inherited }));
     expect(inherited.fetch).not.toHaveBeenCalled();
     const submission = name === "submission";
     expect(fetch).toHaveBeenCalledExactlyOnceWith(baseUrl + path, submission ? {
       method: "POST", body: '{"retry":false}',
       headers: { Authorization: "Bearer test-token", "Content-Type": "application/json" },
-    } : { headers: { Authorization: "Bearer test-token" } });
+    } : { headers: { Authorization: "Bearer test-token" }, ...(name === "history" ? { signal: undefined } : {}) });
   });
 
-  it("retains legacy ID encoding, empty fallback, and evaluation error bodies", async () => {
-    fetch.mockResolvedValueOnce(jsonResponse({}));
-    await expect(getInterviewResults()).resolves.toEqual([]);
+  it("retains legacy ID encoding and evaluation error bodies", async () => {
     const body = { ...failed, success: false };
     fetch.mockResolvedValueOnce(jsonResponse(body, { ok: false, status: 409 }));
     await expect(requestEvaluation(" a/b ", true)).rejects.toMatchObject({
@@ -168,8 +175,8 @@ describe("capability-bound result operations", () => {
   });
 
   it.each([
-    ["history", "/results", getInterviewResults, { success: true, count: 2, results: [unevaluated, evaluation] }, [unevaluated, evaluation]],
-    ["empty history", "/results", getInterviewResults, { success: true, count: 0, results: [] }, []],
+    ["history", historyPath, readPage, { success: true, ...resultPage([unevaluated, evaluation]) }, resultPage([unevaluated, evaluation])],
+    ["empty history", historyPath, readPage, { success: true, ...resultPage([]) }, resultPage([])],
     ["detail", resultPath, (options) => getInterviewResult(resultId, options), { success: true, result: { ...unevaluated, overallScore: null } }, { ...unevaluated, overallScore: null }],
     ...[
       { success: true, status: "not-requested", attemptCount: 0 },
@@ -235,9 +242,9 @@ describe("capability-bound result operations", () => {
   });
 
   it.each([
-    [getInterviewResults, { success: true }, 200],
-    [getInterviewResults, { success: true, results: [null] }, 200],
-    [getInterviewResults, { success: false, results: [] }, 200],
+    [readPage, { success: true }, 200],
+    [readPage, { success: true, ...resultPage([null]) }, 200],
+    [readPage, { success: false, ...resultPage([]) }, 200],
     [(options) => getInterviewResult(resultId, options), { success: true, result: { ...unevaluated, answers: {} } }, 200],
     [(options) => getEvaluationStatus(resultId, options), { ...failed, retryAvailable: "yes" }, 200],
     [(options) => getEvaluationStatus(resultId, options), { ...pending, attemptCount: -1 }, 200],
@@ -281,7 +288,7 @@ describe("capability-bound result operations", () => {
   it("preserves the body-read error on a successful HTTP status", async () => {
     const { capability, transport } = controlledCapability();
     transport.mockResolvedValue({ ok: true, status: 200, text: vi.fn().mockRejectedValue(new Error("private")) });
-    await expect(getInterviewResults({ capability })).rejects.toMatchObject({ category: "body-read-error", status: 200 });
+    await expect(readPage({ capability })).rejects.toMatchObject({ category: "body-read-error", status: 200 });
   });
 
   it("rejects a late POST response after capability invalidation at transport settlement", async () => {

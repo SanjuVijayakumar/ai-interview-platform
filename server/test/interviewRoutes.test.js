@@ -36,24 +36,6 @@ function makeSession(user, interview, status, overrides = {}) {
   return { user, interview, status, ...overrides };
 }
 
-function queryResults(value, onSelect) {
-  return {
-    sort() {
-      return this;
-    },
-    then(resolve, reject) {
-      return Promise.resolve(value).then(resolve, reject);
-    },
-    select(fields) {
-      onSelect?.(fields);
-      return this;
-    },
-    lean() {
-      return Promise.resolve(value);
-    },
-  };
-}
-
 function matchesInterview(interview, filter) {
   return (!filter.$expr || interview.user instanceof mongoose.Types.ObjectId) &&
     sameId(interview.user, filter.user) &&
@@ -83,7 +65,6 @@ async function withApi(t, { interviews = [], sessions = [], createError } = {}) 
   Interview.find = (filter, projection) => {
     calls.interviewFind += 1;
     const rows = interviews.filter((interview) => matchesInterview(interview, filter));
-    if (!projection) return queryResults(rows);
     const page = { filter, projection };
     calls.pages.push(page);
     return {
@@ -192,20 +173,11 @@ async function withApi(t, { interviews = [], sessions = [], createError } = {}) 
   return { request, calls };
 }
 
-test("opt-in interview pagination keeps legacy shape and uses stable bounded pages", async (t) => {
+test("interview lists default to stable bounded pages without query parameters", async (t) => {
   const userId = new mongoose.Types.ObjectId();
   const interviews = Array.from({ length: 27 }, () => makeInterview(userId));
   const api = await withApi(t, { interviews });
-  const legacy = await api.request("/", { userId });
-  assert.deepEqual(legacy.body, {
-    success: true, count: 27,
-    interviews: interviews.map((row) => ({
-      ...JSON.parse(JSON.stringify(row.toObject())), practiceStatus: "scheduled",
-    })),
-  });
-  assert.equal(api.calls.counts.length, 0);
-
-  const first = await api.request("/?page=1", { userId });
+  const first = await api.request("/", { userId });
   assert.equal(first.status, 200);
   assert.equal(first.body.count, 25);
   assert.equal(first.body.totalInterviews, 27);
@@ -215,10 +187,12 @@ test("opt-in interview pagination keeps legacy shape and uses stable bounded pag
   assert.deepEqual(api.calls.pages[0].order, { createdAt: -1, _id: -1 });
   assert.equal(api.calls.counts.length, 1);
   assert.deepEqual(api.calls.resultFilters.at(-1).interview.$in.map(String), byDescendingId.slice(0, 25));
+  assert.deepEqual(await api.request("/?page=1", { userId }), first);
 
   const second = await api.request("/?page=2&limit=25", { userId });
   assert.equal(second.status, 200);
   assert.deepEqual(second.body.interviews.map(({ _id }) => _id), byDescendingId.slice(25));
+  assert.equal(new Set([...first.body.interviews, ...second.body.interviews].map(({ _id }) => _id)).size, 27);
   const boundary = await api.request("/?page=101&limit=100", { userId });
   assert.equal(boundary.status, 200);
   assert.deepEqual(boundary.body, {

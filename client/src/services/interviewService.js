@@ -45,25 +45,6 @@ function interviewDetailUrl(interviewId) {
   return `${API_URL}/${interviewId}`;
 }
 
-export async function getInterviews(options = {}) {
-  if (Object.hasOwn(options ?? {}, "capability")) {
-    const { data, status } = await authenticatedRequest(
-      options.capability,
-      API_URL,
-      { method: "GET", signal: options.signal },
-    );
-    if (data?.success !== true || !Array.isArray(data.interviews) ||
-        !data.interviews.every(hasInterviewIdentity)) {
-      throw new AuthenticatedRequestError("malformed-response", status);
-    }
-    return data.interviews;
-  }
-
-  const data = await request();
-  if (!Array.isArray(data.interviews)) throw new Error("The interviews response was not in the expected format.");
-  return data.interviews;
-}
-
 export async function getInterviewPage({ page = 1, limit = 25, search, difficulty } = {}, options = {}) {
   const params = new URLSearchParams({ page, limit });
   if (search) params.set("search", search);

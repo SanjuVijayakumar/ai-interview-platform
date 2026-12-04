@@ -84,20 +84,18 @@ router.post("/", authMiddleware, async (req, res) => {
   }
 });
 
-// Retrieve owned interviews, with pagination when query parameters are supplied.
+// Retrieve a bounded page of owned interviews.
 router.get("/", authMiddleware, async (req, res) => {
   try {
     const queryStart = req.originalUrl.indexOf("?");
     const rawQuery = queryStart === -1 ? "" : req.originalUrl.slice(queryStart + 1);
-    const query = rawQuery ? parseInterviewListQuery(rawQuery) : null;
-    if (rawQuery && !query) {
+    const query = parseInterviewListQuery(rawQuery);
+    if (!query) {
       return res.status(400).json({ success: false, message: "Invalid interview list parameters" });
     }
 
     const user = req.user.userId;
-    const { interviews, metadata } = query ? await listInterviewPage(user, query) : {
-      interviews: await Interview.find({ user }).sort({ createdAt: -1 }),
-    };
+    const { interviews, metadata } = await listInterviewPage(user, query);
     const practiceStatuses = await getInterviewPracticeStatuses(
       interviews.map((interview) => interview._id),
       user

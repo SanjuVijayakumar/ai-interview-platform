@@ -88,7 +88,7 @@ function stubCollection(t, model, rows, unexpectedWrites) {
   }
 }
 
-async function withApi(t) {
+async function withApi(t, { extraOwnedResults = 0 } = {}) {
   const oldSecret = process.env.JWT_SECRET;
   process.env.JWT_SECRET = secret;
   t.after(() => {
@@ -103,7 +103,8 @@ async function withApi(t) {
   stubCollection(t, User, candidates.map(({ user }) => user), unexpectedWrites);
   stubCollection(t, Interview, candidates.map(({ interview }) => interview), unexpectedWrites);
   stubCollection(t, Question, candidates.map(({ question }) => question), unexpectedWrites);
-  stubCollection(t, InterviewResult, candidates.flatMap(({ session, evaluation }) => [session, evaluation]), unexpectedWrites);
+  const extra = Array.from({ length: extraOwnedResults }, () => ({ ...alice.session, _id: new ObjectId() }));
+  stubCollection(t, InterviewResult, [...candidates.flatMap(({ session, evaluation }) => [session, evaluation]), ...extra], unexpectedWrites);
   const ai = t.mock.fn(() => {
     throw new Error("Ownership checks must run before AI dispatch");
   });
@@ -131,7 +132,7 @@ async function withApi(t) {
   }
 
   return {
-    alice, bob, owner: client(alice), other: client(bob),
+    alice, bob, extra, owner: client(alice), other: client(bob),
     assertNoWrites() {
       assert.deepEqual(unexpectedWrites, []);
       assert.equal(ai.mock.callCount(), 0);
@@ -155,10 +156,7 @@ async function read(request, path) {
 
 test("result pagination pages only owned records and retains populated and sanitized answers", async (t) => {
   const { alice, bob, owner, other } = await withApi(t);
-  const legacy = await read(owner, "/results");
-  assert.deepEqual(Object.keys(legacy).sort(), ["count", "results", "success"]);
-  assert.equal(legacy.count, 2);
-  const defaults = await read(owner, "/results?page=1");
+  const defaults = await read(owner, "/results");
   assert.deepEqual(defaults.pagination, { page: 1, limit: 25, totalRecords: 2, totalPages: 1 });
   assert.equal(defaults.count, 2);
 
@@ -173,7 +171,7 @@ test("result pagination pages only owned records and retains populated and sanit
   assert.equal(first.results[0].answers[0].answerText, alice.session.answers[0].answerText);
   assert.equal(Object.hasOwn(first.results[0].answers[0], "referenceAnswerSnapshot"), false);
   assert.equal(Object.hasOwn(first.results[0], "evaluationModel"), false);
-  assert.deepEqual(first.results[0], legacy.results.find(({ _id }) => _id === first.results[0]._id));
+  assert.deepEqual(first.results[0], defaults.results.find(({ _id }) => _id === first.results[0]._id));
   assert.equal((await read(other, "/results?limit=1")).results[0]._id, String(bob.evaluation._id));
 
   assert.deepEqual(await read(owner, "/results?page=101&limit=100"), {
@@ -185,6 +183,21 @@ test("result pagination pages only owned records and retains populated and sanit
       status: 400, body: { success: false, message: "Invalid result list parameters" },
     }, query);
   }
+});
+
+test("result lists default to 25 rows and traverse tied timestamps without duplicates", async (t) => {
+  const { alice, extra, owner, other } = await withApi(t, { extraOwnedResults: 26 });
+  const first = await read(owner, "/results");
+  assert.equal(first.count, 25);
+  assert.deepEqual(first.pagination, { page: 1, limit: 25, totalRecords: 28, totalPages: 2 });
+  const second = await read(owner, "/results?page=2&limit=25");
+  assert.equal(second.count, 3);
+  assert.deepEqual(second.pagination, { ...first.pagination, page: 2 });
+  const ids = [...first.results, ...second.results].map(({ _id }) => _id);
+  const expected = [alice.session, alice.evaluation, ...extra].map(({ _id }) => String(_id)).reverse();
+  assert.deepEqual(ids, expected);
+  assert.equal(new Set(ids).size, 28);
+  assert.equal((await read(other, "/results")).pagination.totalRecords, 2);
 });
 
 test("candidate interviews and questions are isolated by interview ownership", async (t) => {
